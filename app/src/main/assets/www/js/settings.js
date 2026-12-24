@@ -1,168 +1,195 @@
+/* Settings: appearance (live preview), bottom bar order, local-only mode, sound, library, backup. */
 'use strict';
-/* =================== theme application =================== */
-const Theme = {
-  ACCENTS: [
-    { k: 'red', name: 'الأحمر الكلاسيكي', c: '#FA243C' }, { k: 'blue', name: 'الأزرق الهادي', c: '#2B6CB0' },
-    { k: 'green', name: 'الأخضر الدافئ', c: '#2D6A4F' }, { k: 'purple', name: 'البنفسجي الناعم', c: '#6D28D9' },
-    { k: 'gold', name: 'الذهبي', c: '#B45309' }, { k: 'mono', name: 'هادي بدون لون بارز', c: '#8E8E93' }
-  ],
-  sysDark: null,
-  resolved() { const sd = this.sysDark != null ? this.sysDark : N.sysDark(); return S.theme === 'system' ? (sd ? 'dark' : 'light') : S.theme; },
-  apply() {
-    const d = document.documentElement, t = this.resolved();
-    d.dataset.theme = t; d.dataset.accent = S.accent;
-    d.style.setProperty('--fs', S.fontScale);
-    d.style.setProperty('--row-h', rowH() + 'px');
-    const lite = S.effects === 'lite' ? true : S.effects === 'full' ? false : ((navigator.hardwareConcurrency || 4) <= 4 || (navigator.deviceMemory || 4) <= 3);
-    d.toggleAttribute('data-lite', lite);
-    const bg = { light: '#FFFFFF', dark: '#121214', oled: '#000000' }[t];
-    N.saveUi(bg, t === 'light');
-    const m = $('meta[name=color-scheme]'); if (m) m.content = t === 'light' ? 'light' : 'dark';
-    Bus.emit('theme');
+(function (M) {
+  const { h, icon } = M;
+  const D = M.data, P = M.P;
+
+  /* ---------- theme application (instant, no restart) ---------- */
+  const ACCENTS = { red: ['الأحمر الكلاسيكي', '#FA243C'], blue: ['الأزرق الهادي', '#2B6CB0'], green: ['الأخضر الدافئ', '#2D6A4F'], purple: ['البنفسجي الناعم', '#6D28D9'], gold: ['الذهبي', '#B45309'], mono: ['هادي بدون لون بارز', '#8E8E93'] };
+  M.applyTheme = function () {
+    const p = M.prefs, d = document.documentElement;
+    let t = p.theme;
+    if (t === 'system') t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    d.setAttribute('data-theme', t);
+    d.setAttribute('data-accent', p.accent);
+    d.style.setProperty('--fs', p.fs);
+    const bg = t === 'light' ? 0xFFFFFFFF : t === 'dark' ? 0xFF121214 : 0xFF000000;
+    const acc = parseInt((ACCENTS[p.accent] || ACCENTS.red)[1].slice(1), 16) | 0xFF000000;
+    if (M.isNative) try { M.native.setAppearance(t !== 'light', bg | 0, acc | 0); } catch (e) {}
+    const meta = document.querySelector('meta[name=theme-color]') || document.head.appendChild(h('meta', { name: 'theme-color' }));
+    meta.content = t === 'light' ? '#ffffff' : t === 'dark' ? '#121214' : '#000000';
+  };
+  if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (M.prefs.theme === 'system') M.applyTheme(); });
+  M.on('pref:theme', M.applyTheme); M.on('pref:accent', M.applyTheme);
+  M.on('pref:fs', () => { M.applyTheme(); M.refreshAll(); });
+
+  const grp = (title, ...rows) => h('div.setgrp', null, title ? h('h4', null, title) : null, h('div.card', null, rows));
+  const row = (ic, label, sub, right, fn) => h(fn ? 'button.setrow' : 'div.setrow', fn ? { on: { click: fn } } : null, ic ? icon(ic, 'lead') : null, h('span.l', null, label, sub ? h('small', null, sub) : null), right || (fn ? icon('chev', 't3') : null));
+
+  M.settingsPage = () => () => M.page({
+    title: 'الإعدادات', back: true,
+    build(body) {
+      body.append(grp('الشكل والترتيب',
+        row('palette', 'المظهر والألوان', 'فاتح، داكن، أسود هادي للّيل، لون التطبيق وحجم الخط', null, () => M.push(appearancePage())),
+        row('layout', 'ترتيب الشريط السفلي', 'المكتبة والبحث ثابتين دايماً', null, () => M.push(tabsPage())),
+        row('wifioff', 'أغانيك فقط (بدون راديو أو نت)', 'يخفي الراديو ويوقف أي اتصال بالنت', M.sw(M.prefs.localOnly, v => { M.setPref('localOnly', v); if (v && P.isRadio()) P.stop(); M.toast(v ? 'دلوقتي التطبيق على أغانيك بس' : 'الراديو رجع مكانه'); }))));
+      body.append(grp('الصوت والتشغيل',
+        row('eq', 'طابع الصوت', presetName(), null, () => M.push(M.eqPage())),
+        row('automix', 'دمج ناعم بين الأغاني', null, mixCtl()),
+        row('volHi', 'خلّي صوت الأغاني متوازن', 'يقرّب الأغاني العالية من الهادية', M.sw(M.prefs.normalize, v => { M.setPref('normalize', v); M.E.setNormalize(v); })),
+        row('sparkle', 'أنقى صوت', 'بيوقف الدمج والمعادل والسرعة عشان الصوت يطلع زي ما هو', M.sw(M.prefs.pure, v => { M.setPref('pure', v); P.applyEffects(); M.toast(v ? 'أنقى صوت شغّال — الدمج التلقائي اتقفل' : 'رجعت الإعدادات العادية'); })),
+        row('moon', 'مؤقت النوم', P.sleepAt > Date.now() ? 'شغّال' : 'مع خفض تدريجي للصوت في الآخر', null, () => { if (!P.cur()) { M.toast('شغّل حاجة الأول'); return; } M.sleepSheet(); }),
+        M.isNative ? row('battery', 'خلّي الصوت شغّال على طول', 'اسمح للتطبيق يشتغل في الخلفية من غير ما يتقفل', null, () => M.native.openBackgroundSettings()) : null));
+      body.append(grp('أغانيك ومحطاتك',
+        row('folder', 'المجلدات المضافة', foldersSummary(), null, () => M.push(foldersPage())),
+        row('refresh', 'حدّث المكتبة دلوقتي', 'بيدوّر على الأغاني الجديدة بس', null, () => M.refreshLibrary(true)),
+        row('clock', 'تجاهل المقاطع القصيرة جداً', 'يخفي الرسائل الصوتية والتسجيلات الأقل من 30 ثانية', M.sw(M.prefs.ignoreShort, v => { M.setPref('ignoreShort', v); M.rebuild(); })),
+        M.prefs.localOnly ? null : row('radio', 'رجّع المحطات الجاهزة المخفية', hiddenCount() ? hiddenCount() + ' مخفية' : 'مفيش محطات مخفية', null, () => { let n = 0; D.stations.forEach(s => { if (s.preset && s.hidden) { s.hidden = false; n++; } }); M.save('stations'); M.emit('stations'); M.toast(n ? 'رجعت ' + n + ' محطة' : 'مفيش محطات مخفية'); })));
+      body.append(grp('حفظ ترتيبك ونقله لجهاز تاني',
+        row('upload', 'احفظ نسخة من قوائمك ومحطاتك', 'ملف واحد على جهازك من غير حساب أو سحابة', null, backup),
+        row('download', 'رجّع نسخة محفوظة', null, null, restore)));
+      body.append(h('p.small-note', { style: { textAlign: 'center', marginTop: '18px' } }, 'Musicy — كل حاجة بتتحفظ على جهازك بس'));
+    }
+  });
+  const hiddenCount = () => D.stations.filter(s => s.preset && s.hidden).length;
+  function presetName() { return (PRESETS.find(p => p[0] === M.prefs.eq.preset) || [0, 'ظبط يدوي'])[1]; }
+  function foldersSummary() { const n = M.idx.folders.length; return n ? n + ' مجلد' : 'مفيش مجلدات لسه'; }
+  function mixCtl() {
+    const lab = h('b.num', { style: { minWidth: '44px', textAlign: 'center', fontSize: '14px' } }, M.prefs.automix ? M.prefs.mixSec + ' ث' : 'إيقاف');
+    const r = M.range(0, 12, 1, M.prefs.automix ? M.prefs.mixSec : 0, v => { lab.textContent = v ? v + ' ث' : 'إيقاف'; }, v => { M.setPref('automix', v > 0); if (v) M.setPref('mixSec', v); P.applyMix(); });
+    r.style.width = '120px'; r.disabled = M.prefs.pure;
+    return h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, r, lab);
   }
-};
 
-/* =================== Settings =================== */
-function sw(on) { return `<div class="sw${on ? ' on' : ''}"></div>`; }
-function gi(o) {
-  return `<div class="gi tap" data-a="${o.a}">${o.icon ? `<div class="gic" style="background:${o.bg || 'var(--accent)'}">${ic(o.icon)}</div>` : ''}<div class="gl">${esc(o.label)}</div>${o.value != null ? `<div class="gv">${esc(o.value)}</div>` : ''}${o.sw != null ? sw(o.sw) : ic('chev', 'chev flip')}</div>`;
-}
-
-Pages.settings = pg => {
-  pg.title = 'الإعدادات';
-  pg.build = body => {
-    const themeName = { system: 'زي الجهاز', light: 'فاتح', dark: 'داكن', oled: 'أسود هادي للّيل' }[S.theme];
-    const eff = { auto: 'تلقائي', full: 'كاملة', lite: 'خفيفة' }[S.effects];
-    body.innerHTML =
-      `<div class="g-h">الشكل</div><div class="group">` +
-      gi({ a: 'look', icon: 'sparkle', label: 'المظهر والألوان', value: themeName, bg: '#5E5CE6' }) +
-      gi({ a: 'tabs', icon: 'grid', label: 'ترتيب الشريط السفلي', bg: '#0A84FF' }) +
-      gi({ a: 'effects', icon: 'sparkle', label: 'المؤثرات والحركة', value: eff, bg: '#FF9F0A' }) + `</div>` +
-      `<div class="g-h">التشغيل</div><div class="group">` +
-      gi({ a: 'automix', icon: 'automix', label: 'مزج تلقائي بين الأغاني', sw: S.autoMix && !S.pure, bg: '#FF375F' }) +
-      gi({ a: 'pure', icon: 'note', label: 'الصوت الأصلي بدون أي معالجة', sw: !!S.pure, bg: '#30B0C7' }) +
-      gi({ a: 'eq', icon: 'eq', label: 'معادل الصوت', bg: '#34C759' }) +
-      gi({ a: 'speed', icon: 'speed', label: 'سرعة التشغيل', value: Player.speed + '×', bg: '#64D2FF' }) +
-      gi({ a: 'sleep', icon: 'moon', label: 'مؤقت النوم', value: Player.sleepLeft ? 'شغّال' : '', bg: '#5856D6' }) + `</div>` +
-      `<div class="g-f">«الصوت الأصلي» بيقفل المزج التلقائي والمعادل وتغيير السرعة عشان تسمع الأغنية زي ما هي بالظبط.</div>` +
-      `<div class="g-h">المكتبة</div><div class="group">` +
-      gi({ a: 'scan', icon: 'repeat', label: 'حدّث المكتبة دلوقتي', bg: '#FF9500' }) +
-      gi({ a: 'autoscan', icon: 'folder', label: 'تابع أغاني الجهاز كل ما أفتح التطبيق', sw: S.autoScan !== false, bg: '#FFCC00' }) +
-      gi({ a: 'files', icon: 'song', label: 'ضيف أغاني من ملفات', bg: '#FF2D55' }) +
-      gi({ a: 'folder', icon: 'folder', label: 'ضيف مجلد كامل', bg: '#AF52DE' }) +
-      (Lib.hidden.size ? gi({ a: 'unhide', icon: 'trash', label: 'رجّع الأغاني اللي شيلتها', value: String(Lib.hidden.size), bg: '#8E8E93' }) : '') + `</div>` +
-      `<div class="g-h">الإنترنت</div><div class="group">` +
-      gi({ a: 'local', icon: 'wifi-off', label: 'أغانيك بس (من غير نت خالص)', sw: !!S.localOnly, bg: '#8E8E93' }) +
-      (Radio.all(true).some(s => s.hidden) ? gi({ a: 'unhideSt', icon: 'radio', label: 'رجّع المحطات المخفية', bg: '#FF3B30' }) : '') + `</div>` +
-      `<div class="g-f">التطبيق مش بيستخدم النت غير لما تشغّل محطة راديو بنفسك. مفيش حساب، ومفيش أي بيانات بتخرج من جهازك.</div>` +
-      `<div class="g-h">عن التطبيق</div><div class="group">${gi({ a: 'about', icon: 'note', label: 'Musicy', value: nSongs(Lib.songs.length), bg: 'var(--accent)' })}</div><div style="height:20px"></div>`;
-    body.addEventListener('click', e => {
-      const g = e.target.closest('[data-a]'); if (!g) return;
-      const a = g.dataset.a, swEl = $('.sw', g);
-      const flip = v => { if (swEl) swEl.classList.toggle('on', v); };
-      if (a === 'look') App.go('appearance');
-      else if (a === 'tabs') App.go('tabsetup');
-      else if (a === 'effects') Sheet.menu({ title: 'المؤثرات والحركة', sub: 'لو الموبايل بطيء اختار «خفيفة»' }, [
-        { icon: 'sparkle', label: 'تلقائي (حسب قوة الجهاز)', fn: () => { S.effects = 'auto'; Mesh.frozen = false; Store.set('meshFrozen', false); saveSettings(); Theme.apply(); App.render(pg); } },
-        { icon: 'sparkle', label: 'كاملة', fn: () => { S.effects = 'full'; Mesh.frozen = false; Store.set('meshFrozen', false); saveSettings(); Theme.apply(); App.render(pg); } },
-        { icon: 'sparkle', label: 'خفيفة (أسرع)', fn: () => { S.effects = 'lite'; saveSettings(); Theme.apply(); App.render(pg); } }
-      ]);
-      else if (a === 'automix') {
-        if (S.pure) return Toast.show('اقفل «الصوت الأصلي» الأول عشان تشغّل المزج التلقائي');
-        S.autoMix = !S.autoMix; saveSettings(); Player.applyMixing(); flip(S.autoMix);
+  /* ---------- appearance with live preview ---------- */
+  function appearancePage() {
+    return () => M.page({
+      title: 'المظهر والألوان', back: true,
+      build(body, pg) {
+        const prev = h('div.livepreview');
+        const fake = { id: 'preview', title: 'اسم الأغنية', artist: 'اسم الفنان', album: 'الألبوم', dur: 215000, fav: true };
+        const draw = () => {
+          M.clear(prev);
+          const r = h('div.row', null, M.cover({ key: 'p1', title: 'م', w: 48 }), h('div.tx', null, h('b.ell', null, 'سطر أغنية بالحجم المختار'), h('small', null, 'اسم الفنان • الألبوم')), h('div.tr', null, icon('starf', 'star'), h('span.more', null, icon('more'))));
+          const lyr = h('div', { style: { padding: '6px var(--pad) 0', fontWeight: 700, fontSize: 'calc(22px*var(--fs))' } }, 'وسطر من الكلمات كده');
+          const btn = h('div.btnrow', { style: { marginTop: '10px' } }, h('span.bigbtn.pri', null, icon('play'), 'تشغيل'));
+          const mini = h('div.mini.glass', { style: { position: 'absolute' } }, h('div.slide', null, h('div.cv', null, M.cover({ key: 'p2', title: 'م', w: 42 })), h('div.meta', null, h('b', null, 'المشغّل المصغّر'), h('small', null, 'بيتغير معاك'))), h('span.mb', null, icon('pause')), h('span.mb', null, icon('next')));
+          prev.append(r, lyr, btn, mini);
+        };
+        draw();
+        body.append(prev);
+        const opts4 = h('div.opts4');
+        [['light', 'فاتح', '#fff'], ['dark', 'داكن', '#1c1c1e'], ['oled', 'أسود هادي للّيل', '#000'], ['system', 'زي الجهاز', 'linear-gradient(135deg,#fff 50%,#1c1c1e 50%)']].forEach(([k, l, c]) =>
+          opts4.append(h('button' + (M.prefs.theme === k ? '.on' : ''), { on: { click: () => { M.setPref('theme', k); pg.refresh(); } } }, h('span.sw4', { style: { background: c } }), l)));
+        body.append(grp('نمط الإضاءة', opts4));
+        const dots = h('div.dots');
+        Object.keys(ACCENTS).forEach(k => dots.append(h('button' + (M.prefs.accent === k ? '.on' : ''), { on: { click: () => { M.setPref('accent', k); pg.refresh(); } } }, h('i', { style: { background: k === 'mono' ? 'linear-gradient(135deg,#fff 50%,#000 50%)' : ACCENTS[k][1] } }), ACCENTS[k][0])));
+        body.append(grp('لون التطبيق المفضّل', dots));
+        const seg = h('div.seg', { style: { margin: '10px' } });
+        [['art', 'تتلوّن من صورة الأغنية'], ['theme', 'تثبيت لون الثيم المختار']].forEach(([k, l]) => seg.append(h('button' + (M.prefs.npColor === k ? '.on' : ''), { on: { click: () => { M.setPref('npColor', k); pg.refresh(); } } }, l)));
+        body.append(grp('ألوان شاشة التشغيل', seg));
+        const fsSeg = h('div.seg', { style: { margin: '10px' } });
+        [[1, 'عادي'], [1.12, 'مريح'], [1.26, 'كبير']].forEach(([v, l]) => fsSeg.append(h('button' + (M.prefs.fs === v ? '.on' : ''), { on: { click: () => { M.setPref('fs', v); } } }, l)));
+        body.append(grp('حجم الخط', fsSeg));
       }
-      else if (a === 'pure') {
-        S.pure = !S.pure; saveSettings(); Player.applyMixing(); flip(S.pure);
-        if (S.pure) { N.setSpeed(1); if (S.autoMix) Toast.show('المزج التلقائي اتقفل عشان الصوت الأصلي شغّال'); }
-        else N.setSpeed(Player.speed);
-        App.render(pg);
+    });
+  }
+
+  /* ---------- bottom bar order ---------- */
+  function tabsPage() {
+    return () => M.page({
+      title: 'ترتيب الشريط السفلي', back: true,
+      subs: [['pref:tabs', pg => pg.refresh()]],
+      build(body) {
+        const all = ['home', 'new', 'radio', 'library', 'folders', 'favorites', 'playlists'];
+        const order = M.prefs.tabs.concat(all.filter(k => !M.prefs.tabs.includes(k)));
+        const box = h('div.card');
+        order.forEach(k => {
+          const on = M.prefs.tabs.includes(k), fixed = k === 'library';
+          box.append(h('div.setrow', { 'data-k': k }, icon(M.TABDEF[k].icon, 'lead'), h('span.l', null, M.TABDEF[k].label, fixed ? h('small', null, 'ثابت دايماً') : k === 'radio' && M.prefs.localOnly ? h('small', null, 'مخفي طول ما «أغانيك فقط» شغّال') : null),
+            fixed ? null : M.sw(on, v => {
+              let t = M.prefs.tabs.slice();
+              if (v) { if (t.length >= 4) { M.toast('أقصى حاجة 5 أزرار في الشريط (مع البحث)'); M.emit('pref:tabs'); return; } t.push(k); } else t = t.filter(x => x !== k);
+              M.setPref('tabs', t);
+            }), h('span.handle', { style: { width: '36px', height: '44px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--t3)', touchAction: 'none' } }, icon('lines'))));
+        });
+        body.append(h('div.setgrp', null, h('h4', null, 'اسحب للترتيب — البحث دايماً في فقاعته على الطرف'), box));
+        M.sortable(box, { item: '.setrow', handle: '.handle', onMove: (a, b) => { const o = order.slice(); const [x] = o.splice(a, 1); o.splice(b, 0, x); M.setPref('tabs', o.filter(k => M.prefs.tabs.includes(k))); } });
+        const bar = h('div.tabbar.glass', { style: { position: 'relative', inset: 'auto', margin: '18px var(--pad)', display: 'flex' } });
+        M.visibleTabs().forEach((k, i) => bar.append(h('span.tab' + (i === 0 ? '.on' : ''), null, icon(M.TABDEF[k].icon), h('span', null, M.TABDEF[k].label))));
+        body.append(h('div.setgrp', null, h('h4', null, 'معاينة'), h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, bar, h('span.searchbub.glass', { style: { position: 'relative', inset: 'auto', flex: 'none' } }, icon('search')))));
       }
-      else if (a === 'eq') App.go('eq');
-      else if (a === 'speed') Speed.open();
-      else if (a === 'sleep') Sleep.open();
-      else if (a === 'scan') Scan.run(true);
-      else if (a === 'autoscan') { S.autoScan = S.autoScan === false; saveSettings(); flip(S.autoScan); }
-      else if (a === 'files') N.pickFiles(true, 'files');
-      else if (a === 'folder') N.pickFolder();
-      else if (a === 'unhide') { Lib.hidden.clear(); Store.set('hidden', []); Lib.build(Store.get('lib', [])); Bus.emit('lib'); Toast.show('الأغاني رجعت لمكتبتك'); }
-      else if (a === 'local') { S.localOnly = !S.localOnly; saveSettings(); flip(S.localOnly); if (S.localOnly && Player.isRadio()) N.pause(); App.rebuildTabs(); Toast.show(S.localOnly ? 'الراديو اتخفى، والتطبيق مش هيستخدم النت' : 'الراديو رجع'); }
-      else if (a === 'unhideSt') { for (const st of Radio.all(true)) if (st.hidden) Radio.setState(st, 'hidden', false); Toast.show('المحطات رجعت'); App.render(pg); }
     });
-  };
-};
+  }
 
-/* =================== Appearance with live preview =================== */
-Pages.appearance = pg => {
-  pg.title = 'المظهر والألوان';
-  pg.build = body => {
-    const modes = [['light', 'فاتح', '#fff', '#F2F2F7'], ['dark', 'داكن', '#121214', '#2C2C2E'], ['oled', 'أسود هادي للّيل', '#000', '#0E0E10'], ['system', 'زي الجهاز', 'linear-gradient(90deg,#fff 50%,#121214 50%)', '']];
-    const s0 = Lib.songs[0];
-    body.innerHTML = `<div class="preview">
-        <div class="pv-row">${Art.html(s0 ? s0.art : '', s0 ? s0.alb : 'Musicy', 'sm')}<div style="flex:1;min-width:0"><div class="t ell">${esc(s0 ? s0.t : 'اسم الأغنية')}</div><div class="s ell">${esc(s0 ? s0.ar : 'اسم الفنان')}</div></div><button class="btn primary small" style="flex:none">${ic('play')}</button></div>
-        <div class="pv-ly">سطر من كلمات الأغنية</div>
-        <div class="pv-mini glass">${Art.html(s0 ? s0.art : '', s0 ? s0.alb : 'M', 'sm')}<div style="flex:1;font-weight:500;font-size:calc(15px*var(--fs))">المشغّل المصغّر</div>${ic('pause')}${ic('next')}</div>
-      </div>
-      <div class="g-h">نمط الإضاءة</div><div class="themes">${modes.map(([k, l, a, b]) => `<button class="th tap${S.theme === k ? ' on' : ''}" data-t="${k}"><div class="sw-t" style="background:${a}">${b ? `<div style="position:absolute;inset:auto 10% 12% 10%;height:22%;border-radius:8px;background:${b}"></div>` : ''}</div>${l}</button>`).join('')}</div>
-      <div class="g-h">لون التطبيق المفضّل</div><div class="colors">${Theme.ACCENTS.map(a => `<button class="col tap${S.accent === a.k ? ' on' : ''}" data-c="${a.k}" style="--c:${a.c}"><div class="dot" style="background:${a.k === 'mono' ? 'linear-gradient(135deg,#fff,#000)' : a.c}">${ic('check')}</div>${a.name}</button>`).join('')}</div>
-      <div class="g-h">ألوان شاشة التشغيل</div><div class="seg np-c"><button data-n="art" class="${S.npColor !== 'theme' ? 'on' : ''}">تتلوّن من صورة الأغنية</button><button data-n="theme" class="${S.npColor === 'theme' ? 'on' : ''}">تثبيت لون الثيم</button></div>
-      <div class="g-h">حجم الخط</div><div class="seg fs-c">${[[1, 'عادي'], [1.12, 'مريح'], [1.26, 'كبير']].map(([v, l]) => `<button data-f="${v}" class="${S.fontScale === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div style="height:24px"></div>`;
-    body.addEventListener('click', e => {
-      const t = e.target.closest('[data-t]'), c = e.target.closest('[data-c]'), n = e.target.closest('[data-n]'), f = e.target.closest('[data-f]');
-      if (t) { S.theme = t.dataset.t; $$('.th', body).forEach(x => x.classList.toggle('on', x === t)); }
-      else if (c) { S.accent = c.dataset.c; $$('.col', body).forEach(x => x.classList.toggle('on', x === c)); }
-      else if (n) { S.npColor = n.dataset.n; $$('.np-c button', body).forEach(x => x.classList.toggle('on', x === n)); if (NP.isOpen) NP.updTrack(); }
-      else if (f) { S.fontScale = +f.dataset.f; $$('.fs-c button', body).forEach(x => x.classList.toggle('on', x === f)); }
-      else return;
-      N.haptic(); saveSettings(); Theme.apply();
-      if (f) { App.placeLens(); for (const tb in App.stacks) for (const p of App.stacks[tb]) if (p !== pg) p.dirty = true; }
-    });
-  };
-};
+  /* ---------- sound character (EQ) ---------- */
+  const PRESETS = [['normal', 'عادي', [0, 0, 0, 0, 0]], ['calm', 'هادي ومريح', [2, 1, -1, -2, -3]], ['vocal', 'صوت المغني أوضح', [-2, -1, 3, 4, 1]], ['bass', 'إيقاع أقوى', [6, 4, 0, 0, 1]], ['phones', 'مناسب للسماعة', [3, 1, 0, 2, 3]], ['car', 'للسيارة', [4, 2, 0, 2, 4]]];
+  M.eqPage = () => () => M.page({
+    title: 'طابع الصوت', back: true,
+    build(body, pg) {
+      const g = h('div.opts4', { style: { gridTemplateColumns: 'repeat(3,1fr)' } });
+      PRESETS.forEach(([k, l, gains]) => g.append(h('button' + (M.prefs.eq.preset === k ? '.on' : ''), { on: { click: () => { M.setPref('eq', Object.assign({}, M.prefs.eq, { preset: k, gains })); M.E.setEq(M.prefs.eq); pg.refresh(); } } }, icon('eq'), l)));
+      body.append(grp(null, g));
+      if (M.prefs.pure) body.append(h('p.small-note', null, 'المعادل متوقف طول ما «أنقى صوت» شغّال.'));
+      if (!M.isNative) body.append(h('p.small-note', null, 'المعادل بيشتغل في تطبيق الموبايل.'));
+      const labels = ['صوت عميق', 'دافي', 'وسط', 'واضح', 'صوت صافي'];
+      const sliders = h('div', { style: { padding: '8px 16px' } });
+      labels.forEach((l, i) => {
+        const r = M.range(-10, 10, 1, M.prefs.eq.gains[i] || 0, null, v => { const gains = M.prefs.eq.gains.slice(); gains[i] = v; M.setPref('eq', Object.assign({}, M.prefs.eq, { preset: 'custom', gains })); M.E.setEq(M.prefs.eq); });
+        sliders.append(h('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', minHeight: '44px' } }, h('span', { style: { width: '84px', fontSize: '14px' } }, l), r));
+      });
+      const det = h('details', { style: { margin: '18px var(--pad) 0' } }, h('summary', { style: { fontWeight: 600, minHeight: '44px', display: 'flex', alignItems: 'center' } }, 'ظبط يدوي بسيط'), h('div.card', { style: { margin: '8px 0 0' } }, sliders,
+        h('div.btnrow', { style: { padding: '0 0 12px' } }, h('button.bigbtn', { on: { click: () => { M.setPref('eq', Object.assign({}, M.prefs.eq, { preset: 'normal', gains: [0, 0, 0, 0, 0] })); M.E.setEq(M.prefs.eq); pg.refresh(); } } }, 'رجّعه عادي'))));
+      body.append(det);
+    }
+  });
 
-/* =================== Bottom bar customisation =================== */
-Pages.tabsetup = pg => {
-  pg.title = 'ترتيب الشريط السفلي';
-  pg.build = body => {
-    const fixed = ['library'];
-    const all = ['home', 'new', 'radio', 'library', 'folders', 'favorites', 'playlists'];
-    const order = S.tabs.filter(k => all.includes(k)).concat(all.filter(k => !S.tabs.includes(k)));
-    body.innerHTML = `<div class="g-f" style="margin-bottom:10px">«المكتبة» وفقاعة البحث ثابتين دايمًا. تقدر تظهر لحد 5 تبويبات، واسحب من العلامة عشان ترتّبهم.</div>
-      <div class="group tl">${order.map(k => `<div class="gi row-t" data-k="${k}" style="min-height:56px"><div class="gic" style="background:var(--accent)">${ic(TABS[k].icon)}</div><div class="gl">${TABS[k].label}${k === 'radio' && S.localOnly ? ' <span class="badge">(متخفي في وضع أغانيك بس)</span>' : ''}</div>${fixed.includes(k) ? '<span class="badge" style="padding:0 6px">ثابت</span>' : sw(S.tabs.includes(k))}<div class="handle">${ic('handle')}</div></div>`).join('')}</div>`;
-    const list = $('.tl', body);
-    const save = () => {
-      const ks = $$('.row-t', list).map(r => r.dataset.k).filter(k => fixed.includes(k) || $('.sw.on', list.querySelector(`[data-k="${k}"]`)));
-      S.tabs = ks; saveSettings(); App.rebuildTabs();
-    };
-    list.addEventListener('click', e => {
-      const r = e.target.closest('.row-t'); if (!r || fixed.includes(r.dataset.k) || e.target.closest('.handle')) return;
-      const s = $('.sw', r); const on = !s.classList.contains('on');
-      if (on && $$('.sw.on', list).length + fixed.length >= 5) return Toast.show('ممكن يكون فيه 5 تبويبات بس في الشريط');
-      s.classList.toggle('on', on); N.haptic(); save();
+  /* ---------- folders ---------- */
+  function foldersPage() {
+    return () => M.page({
+      title: 'المجلدات المضافة', back: true,
+      subs: [['library', pg => pg.refresh()]],
+      build(body) {
+        body.append(h('div.btnrow', null, h('button.bigbtn.pri', { on: { click: () => M.addFolder() } }, icon('plus'), 'ضيف مجلد جديد'), h('button.bigbtn', { on: { click: () => M.refreshLibrary(true) } }, icon('refresh'), 'حدّث المكتبة دلوقتي')));
+        const box = h('div.card', { style: { marginTop: '16px' } });
+        M.idx.folders.forEach(f => box.append(row('folder', f.name, M.songs(f.tracks.length))));
+        D.hiddenFolders.forEach(p => box.append(row('eyeoff', M.folderName(p.replace(/^saf:/, '')), 'مخفي', h('button.minibtn.ghost', { on: { click: () => { D.hiddenFolders = D.hiddenFolders.filter(x => x !== p); M.save('hiddenFolders'); M.rebuild(); } } }, 'إظهار'))));
+        body.append(box);
+      }
     });
-    sortable(list, { itemSel: '.row-t', handleSel: '.handle', scroller: pg.scroller, onDrop: save });
-  };
-};
+  }
 
-/* =================== Equalizer =================== */
-Pages.eq = pg => {
-  pg.title = 'معادل الصوت';
-  const PRESET_AR = { 'normal': 'عادي', 'classical': 'كلاسيك', 'dance': 'رقص', 'flat': 'مستوي', 'folk': 'شعبي', 'heavy metal': 'ميتال', 'hip hop': 'هيب هوب', 'jazz': 'جاز', 'pop': 'بوب', 'rock': 'روك' };
-  const bandName = (f, i, n) => { const hz = f / 1000; if (n === 5) return ['عميق', 'باص', 'وسط', 'صفا', 'لمعة'][i]; return hz < 150 ? 'عميق' : hz < 500 ? 'باص' : hz < 2000 ? 'وسط' : hz < 6000 ? 'صفا' : 'لمعة'; };
-  pg.build = body => {
-    const info = N.eqInfo();
-    if (!info || !info.levels) { body.innerHTML = `<div class="empty">${ic('eq')}<div>المعادل هيظهر بعد ما تشغّل أي أغنية.</div></div>`; return; }
-    const span = info.max - info.min;
-    body.innerHTML = `<div class="group">${gi({ a: 'on', label: 'شغّل المعادل', sw: !!info.on })}</div>` +
-      (S.pure ? `<div class="g-f">المعادل مش هيأثر طول ما «الصوت الأصلي» شغّال.</div>` : '') +
-      `<div class="g-h">جاهز</div><div class="chips" style="flex-wrap:wrap">${info.presets.map((p, i) => `<button class="pill tap${info.preset === i ? ' on' : ''}" data-p="${i}">${esc(PRESET_AR[p.toLowerCase()] || p)}</button>`).join('')}</div>` +
-      `<div class="g-h">بنفسك</div><div class="group" style="padding:8px 0">${info.levels.map((l, i) => `<div style="display:flex;align-items:center;gap:12px;padding:6px 16px"><div style="width:56px;font-size:14px;color:var(--tx2)">${bandName(info.freqs[i], i, info.levels.length)}</div><input type="range" min="${info.min}" max="${info.max}" step="50" value="${l}" data-b="${i}" style="--v:${((l - info.min) / span * 100)}%"></div>`).join('')}</div>`;
-    const persist = () => { const i2 = N.eqInfo(); S.eq = { on: i2.on, levels: i2.levels, preset: i2.preset }; saveSettings(); };
-    body.addEventListener('click', e => {
-      const g = e.target.closest('[data-a=on]'); if (g) { const on = !$('.sw', g).classList.contains('on'); N.eqEnable(on); $('.sw', g).classList.toggle('on', on); setTimeout(persist, 150); return; }
-      const p = e.target.closest('[data-p]'); if (p) { N.eqPreset(+p.dataset.p); N.eqEnable(true); setTimeout(() => { persist(); App.render(pg); }, 150); }
+  /* ---------- backup / restore (local file, no account) ---------- */
+  function backup() {
+    const tracksMeta = {};
+    for (const id in D.tracks) { const t = D.tracks[id]; if (t.fav || t.e || t.hidden || t.plays) tracksMeta[id] = { key: M.norm(M.tTitle(t)) + '|' + Math.round((t.dur || 0) / 1000), fav: !!t.fav, e: t.e || null, hidden: !!t.hidden, plays: t.plays || 0 }; }
+    const keyOf = id => { const t = D.tracks[id]; return t ? M.norm(M.tTitle(t)) + '|' + Math.round((t.dur || 0) / 1000) : null; };
+    const data = { app: 'musicy', v: 1, at: Date.now(), prefs: M.prefs, tracks: tracksMeta,
+      playlists: D.playlists.map(p => Object.assign({}, p, { keys: p.items.map(keyOf).filter(Boolean) })),
+      stations: D.stations.filter(s => s.user || s.fav || s.hidden || s.userName || s.userArt), pins: D.pins, lyrics: Object.keys(D.lyrics).map(id => ({ key: keyOf(id), text: D.lyrics[id] })).filter(x => x.key), smart: D.smart || JSON.parse(localStorage.getItem('musicy.smart') || '[]'), notes: D.artistNotes };
+    const json = JSON.stringify(data);
+    if (M.isNative) M.native.saveText('musicy-backup.json', json);
+    else { const a = h('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: 'musicy-backup.json' }); a.click(); M.toast('اتحفظت النسخة'); }
+  }
+  M.on('native:saved', e => M.toast(e.ok ? 'اتحفظت النسخة على جهازك' : 'معرفناش نحفظ النسخة'));
+  function restore() {
+    M.pickText(text => {
+      let d; try { d = JSON.parse(text); } catch (e) { d = null; }
+      if (!d || d.app !== 'musicy') { M.toast('الملف ده مش نسخة من التطبيق'); return; }
+      const byKey = {};
+      for (const id in D.tracks) { const t = D.tracks[id]; byKey[M.norm(M.tTitle(t)) + '|' + Math.round((t.dur || 0) / 1000)] = id; }
+      const match = k => { if (byKey[k]) return byKey[k]; const [n, s] = k.split('|'); for (const kk in byKey) { const [n2, s2] = kk.split('|'); if (n2 === n && Math.abs(+s2 - +s) <= 2) return byKey[kk]; } return null; };
+      let linked = 0;
+      for (const id in d.tracks || {}) { const m = d.tracks[id]; const tid = D.tracks[id] ? id : match(m.key); if (!tid) continue; const t = D.tracks[tid]; t.fav = m.fav; if (m.e) { t.e = m.e; M.touch(t); } t.hidden = m.hidden; t.plays = Math.max(t.plays || 0, m.plays || 0); linked++; }
+      (d.playlists || []).forEach(p => { const items = (p.keys || []).map(match).filter(Boolean); const ex = D.playlists.find(x => x.id === p.id); const np = Object.assign({}, p, { items }); delete np.keys; if (ex) Object.assign(ex, np); else D.playlists.push(np); });
+      (d.stations || []).forEach(s => { const ex = D.stations.find(x => x.id === s.id); if (ex) Object.assign(ex, s); else D.stations.push(s); });
+      (d.lyrics || []).forEach(l => { const id = match(l.key); if (id) D.lyrics[id] = l.text; });
+      if (d.pins) D.pins = d.pins; if (d.notes) D.artistNotes = d.notes;
+      if (d.smart) { D.smart = d.smart; localStorage.setItem('musicy.smart', JSON.stringify(d.smart)); }
+      if (d.prefs) { Object.keys(d.prefs).forEach(k => { if (!['firstScanDone', 'lastScan', 'bgPromptShown'].includes(k)) M.prefs[k] = d.prefs[k]; }); M.setPref('theme', M.prefs.theme); }
+      ['tracks', 'playlists', 'stations', 'lyrics', 'pins', 'artistNotes'].forEach(k => M.save(k));
+      M.applyTheme(); M.rebuild(); M.emit('playlists'); M.emit('stations'); M.emit('pins');
+      M.toast('رجعت قوائمك ومحطاتك وإعداداتك');
     });
-    body.addEventListener('input', e => { const r = e.target.closest('[data-b]'); if (!r) return; r.style.setProperty('--v', ((r.value - info.min) / span * 100) + '%'); N.eqBand(+r.dataset.b, +r.value); $$('.pill', body).forEach(x => x.classList.remove('on')); });
-    body.addEventListener('change', () => setTimeout(persist, 150));
-  };
-};
+  }
+})(window.M);

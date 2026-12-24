@@ -1,8 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Musicy</string>
-    <string name="widget_small">Musicy صغير</string>
-    <string name="widget_wide">Musicy عريض</string>
-    <string name="nothing">مفيش حاجة شغالة</string>
-    <string name="tap_open">دوس عشان تفتح أغانيك</string>
+  <string name="app_name">Musicy</string>
+  <string name="widget_small">Musicy صغير</string>
+  <string name="widget_wide">Musicy شريط</string>
 </resources>

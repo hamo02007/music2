@@ -1,699 +1,604 @@
+/* Shell: floating Liquid-Glass tab bar + search bubble, mini player, per-tab navigation stacks,
+   collapsing headers, sheets, toasts, dialogs, swipe rows, drag-to-reorder, virtual lists. */
 'use strict';
-/* =================== gestures helpers =================== */
-function onLongPress(host, sel, fn, ms = 430) {
-  let timer = 0, sx = 0, sy = 0, target = null, fired = false;
-  host.addEventListener('pointerdown', e => {
-    const t = e.target.closest(sel); if (!t || !host.contains(t) || e.button > 0) return;
-    if (e.target.closest('.handle')) return;
-    target = t; sx = e.clientX; sy = e.clientY; fired = false;
-    clearTimeout(timer);
-    timer = setTimeout(() => { fired = true; N.haptic(); fn(target, e); }, ms);
-  }, { passive: true });
-  const cancel = () => clearTimeout(timer);
-  host.addEventListener('pointermove', e => { if (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10) cancel(); }, { passive: true });
-  host.addEventListener('pointerup', cancel, { passive: true });
-  host.addEventListener('pointercancel', cancel, { passive: true });
-  host.addEventListener('click', e => { if (fired) { e.stopPropagation(); e.preventDefault(); fired = false; } }, true);
-  host.addEventListener('contextmenu', e => e.preventDefault());
-}
+(function (M) {
+  const { h, icon } = M;
+  const D = M.data, P = M.P;
 
-/* Drag & drop reordering for lists and grids. Starts from a handle, or by long-press when longPress=true. */
-function sortable(container, opts) {
-  const { itemSel, handleSel, longPress, onDrop, scroller } = opts;
-  let drag = null, lpTimer = 0, pend = null;
-  const items = () => $$(itemSel, container);
-
-  function start(item, e) {
-    const list = items();
-    drag = { item, from: list.indexOf(item), px: e.clientX, py: e.clientY, ox: 0, oy: 0, id: e.pointerId };
-    const r = item.getBoundingClientRect();
-    drag.slotX = r.left; drag.slotY = r.top; drag.baseX = r.left; drag.baseY = r.top; drag.startPX = e.clientX; drag.startPY = e.clientY;
-    item.classList.add('dragging');
-    try { item.setPointerCapture(e.pointerId); } catch (_) {}
-    N.haptic();
-    autoScroll();
-  }
-  function move(e) {
-    if (!drag) return;
-    drag.px = e.clientX; drag.py = e.clientY;
-    position();
-    const list = items();
-    let best = -1, bd = Infinity;
-    list.forEach((it, k) => {
-      const r = it === drag.item ? { left: drag.slotX, top: drag.slotY, width: it.offsetWidth, height: it.offsetHeight } : it.getBoundingClientRect();
-      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      const d = Math.hypot(cx - e.clientX, cy - e.clientY);
-      if (d < bd) { bd = d; best = k; }
-    });
-    const curIdx = list.indexOf(drag.item);
-    if (best >= 0 && best !== curIdx) {
-      const before = new Map(list.map(it => [it, it.getBoundingClientRect()]));
-      const ref = list[best];
-      if (best > curIdx) ref.after(drag.item); else ref.before(drag.item);
-      const r = drag.item.getBoundingClientRect();
-      // keep under finger: compensate for the slot jump
-      const t = drag.item.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/);
-      const tx = t ? +t[1] : 0, ty = t ? +t[2] : 0;
-      drag.slotX = r.left - tx; drag.slotY = r.top - ty;
-      position();
-      for (const it of items()) {
-        if (it === drag.item) continue;
-        const a = before.get(it), b = it.getBoundingClientRect();
-        if (!a) continue;
-        const dx = a.left - b.left, dy = a.top - b.top;
-        if (!dx && !dy) continue;
-        it.style.transition = 'none'; it.style.transform = `translate(${dx}px,${dy}px)`;
-        raf(() => { it.style.transition = 'transform .22s cubic-bezier(.32,.72,0,1)'; it.style.transform = ''; });
-      }
-      N.haptic();
-    }
-  }
-  function position() {
-    const r = { x: drag.px - drag.startPX, y: drag.py - drag.startPY };
-    drag.item.style.transform = `translate(${(drag.baseX + r.x - drag.slotX).toFixed(1)}px, ${(drag.baseY + r.y - drag.slotY).toFixed(1)}px)`;
-  }
-  function end() {
-    if (!drag) return;
-    const it = drag.item, from = drag.from, to = items().indexOf(it);
-    it.style.transition = 'transform .25s cubic-bezier(.32,.72,0,1)'; it.style.transform = '';
-    setTimeout(() => { it.style.transition = ''; it.classList.remove('dragging'); }, 260);
-    drag = null;
-    container._justDragged = true; setTimeout(() => { container._justDragged = false; }, 80);
-    if (from !== to && to >= 0) onDrop(from, to);
-  }
-  function autoScroll() {
-    if (!drag || !scroller) return;
-    const r = scroller.getBoundingClientRect();
-    let v = 0;
-    if (drag.py < r.top + 70) v = -Math.ceil((r.top + 70 - drag.py) / 6);
-    else if (drag.py > r.bottom - 110) v = Math.ceil((drag.py - (r.bottom - 110)) / 6);
-    if (v) { scroller.scrollTop += v; drag.slotY -= v; position(); }
-    raf(autoScroll);
-  }
-  container.addEventListener('pointerdown', e => {
-    const item = e.target.closest(itemSel); if (!item || !container.contains(item)) return;
-    const begin = () => start(item, e);
-    if (handleSel && e.target.closest(handleSel)) { e.preventDefault(); begin(); return; }
-    if (longPress && (!opts.enabled || opts.enabled())) {
-      pend = { x: e.clientX, y: e.clientY };
-      clearTimeout(lpTimer);
-      lpTimer = setTimeout(() => { pend = null; begin(); if (opts.onStart) opts.onStart(); }, 380);
-    }
-  });
-  container.addEventListener('pointermove', e => {
-    if (pend && (Math.abs(e.clientX - pend.x) > 9 || Math.abs(e.clientY - pend.y) > 9)) { clearTimeout(lpTimer); pend = null; }
-    move(e);
-  });
-  container.addEventListener('touchmove', e => { if (drag) e.preventDefault(); }, { passive: false });
-  const up = () => { clearTimeout(lpTimer); pend = null; end(); };
-  container.addEventListener('pointerup', up);
-  container.addEventListener('pointercancel', up);
-  container.addEventListener('click', e => { if (container._justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
-  return { active: () => !!drag };
-}
-
-/* =================== virtual list (thousands of rows, constant cost) =================== */
-function rowH() { return Math.round(64 + (S.fontScale - 1) * 64); }
-class VList {
-  constructor(scroller, host, o) {
-    this.sc = scroller; this.host = host; this.o = o; this.items = o.items || [];
-    this.h = rowH(); this.pool = []; this.map = new Map(); this.top = 0;
-    host.classList.add('vlist');
-    this.onScroll = () => { if (!this.ticking) { this.ticking = true; raf(() => { this.ticking = false; this.draw(); }); } };
-    scroller.addEventListener('scroll', this.onScroll, { passive: true });
-    this.ro = new ResizeObserver(() => { this.measure(); this.draw(); });
-    this.ro.observe(scroller);
-    this.set(this.items);
-  }
-  measure() {
-    let t = 0, n = this.host;
-    while (n && n !== this.sc) { t += n.offsetTop; n = n.offsetParent; }
-    this.top = t;
-  }
-  set(items) {
-    this.items = items; this.host.style.height = (items.length * this.h) + 'px';
-    for (const e of this.pool) { e._i = -1; e._id = null; e.style.display = 'none'; }
-    this.map.clear();
-    this.measure(); this.draw(true);
-  }
-  draw() {
-    const st = this.sc.scrollTop - this.top, vh = this.sc.clientHeight || 800;
-    const first = Math.max(0, Math.floor(st / this.h) - 6), last = Math.min(this.items.length - 1, Math.ceil((st + vh) / this.h) + 6);
-    for (const [i, e] of this.map) if (i < first || i > last) { this.map.delete(i); e._i = -1; e.style.display = 'none'; this.free = this.free || []; }
-    const free = this.pool.filter(e => e._i === -1);
-    for (let i = first; i <= last; i++) {
-      if (this.map.has(i)) continue;
-      let e = free.pop();
-      if (!e) { e = el('div', 'row'); this.pool.push(e); this.host.appendChild(e); }
-      e._i = i; e.dataset.i = i; e.style.display = '';
-      e.style.transform = `translateY(${i * this.h}px)`;
-      const it = this.items[i];
-      if (e._id !== (this.o.key ? this.o.key(it) : it.id)) { this.o.render(e, it, i); e._id = this.o.key ? this.o.key(it) : it.id; }
-      else if (this.o.update) this.o.update(e, it, i);
-      this.map.set(i, e);
-    }
-  }
-  refresh() { for (const e of this.pool) e._id = null; this.map.clear(); for (const e of this.pool) e._i = -1; this.draw(); }
-  rows() { return [...this.map.values()]; }
-  destroy() { this.sc.removeEventListener('scroll', this.onScroll); this.ro.disconnect(); }
-}
-
-/* =================== song row rendering =================== */
-function songRowHTML(s, o = {}) {
-  const lead = o.num != null ? `<div class="num-i num">${o.num}</div>` : Art.html(s.art, s.alb || s.t, 'sm');
-  const sub = o.sub ? o.sub(s) : esc(s.ar) + (o.showAlbum && s.al ? ' · ' + esc(s.al) : '');
-  return `${lead}<div class="rt"><div class="t" dir="auto">${esc(s.t)}</div><div class="s" dir="auto">${sub}</div></div>` +
-    `<div class="eqbars"><i></i><i></i><i></i></div>` +
-    (o.trail || `<button class="more" aria-label="خيارات">${ic('more')}</button>`);
-}
-function markCur(rowEl, id) { const c = Player.curEnt(); rowEl.classList.toggle('cur', !!c && c.k === 's' && c.id === id); }
-
-/* A full song list (virtualized) with tap-to-play from the tapped song and long-press menu */
-function songList(pg, host, songs, o = {}) {
-  host.classList.add('rows');
-  const v = new VList(pg.scroller, host, {
-    items: songs,
-    render: (e, s, i) => { e.className = 'row song'; e.innerHTML = songRowHTML(s, { num: o.numbers ? (s.tr || i + 1) : null, showAlbum: o.showAlbum }); markCur(e, s.id); },
-    update: (e, s) => markCur(e, s.id)
-  });
-  host.addEventListener('click', e => {
-    const r = e.target.closest('.row'); if (!r) return;
-    const i = +r.dataset.i, s = v.items[i]; if (!s) return;
-    if (e.target.closest('.more')) return Menus.song(s, o.menuCtx ? o.menuCtx(i) : null);
-    Player.playList(v.items, i, { ctx: o.ctx });
-  });
-  onLongPress(host, '.row', r => { const s = v.items[+r.dataset.i]; if (s) Menus.song(s, o.menuCtx ? o.menuCtx(+r.dataset.i) : null); });
-  const off = Bus.on('track', () => { for (const e of v.rows()) { const s = v.items[e._i]; if (s) markCur(e, s.id); } });
-  const offp = Bus.on('play', p => host.classList.toggle('paused', !p));
-  host.classList.toggle('paused', !Player.playing);
-  pg.cleanup.push(() => { v.destroy(); off(); offp(); });
-  return v;
-}
-
-/* =================== toasts =================== */
-const Toast = {
-  cur: null,
-  show(text, o = {}) {
-    if (this.cur) this.cur.close(true);
-    const t = el('div', 'toast glass');
-    t.innerHTML = `<div class="tt">${o.icon ? ic(o.icon) : ''}<span></span></div>` + (o.progress ? `<div class="prog ind"><i></i></div>` : '') + (o.actions ? `<div class="ta"></div>` : '');
-    $('span', t).textContent = text;
-    if (o.actions) for (const a of o.actions) {
-      const b = el('button', a.primary ? 'primary' : ''); b.textContent = a.label;
-      b.onclick = () => { h.close(); a.fn && a.fn(); };
-      $('.ta', t).appendChild(b);
-    }
-    $('#toasts').appendChild(t);
-    raf(() => raf(() => t.classList.add('on')));
-    let timer = 0;
-    const h = {
-      el: t,
-      update(s) { $('span', t).textContent = s; return h; },
-      prog(p) { const pr = $('.prog', t); if (pr) { pr.classList.toggle('ind', p == null); $('i', pr).style.width = p == null ? '30%' : (p * 100) + '%'; } return h; },
-      close(fast) { clearTimeout(timer); if (Toast.cur === h) Toast.cur = null; t.classList.remove('on'); setTimeout(() => t.remove(), fast ? 0 : 300); },
-      later(ms) { clearTimeout(timer); timer = setTimeout(() => h.close(), ms); return h; }
-    };
-    this.cur = h;
-    if (!o.sticky) h.later(o.ms || (o.actions ? 6000 : 2600));
-    return h;
-  }
-};
-
-/* =================== bottom sheets =================== */
-const Sheet = {
-  stack: [],
-  open(o) {
-    const layer = $('#layer');
-    const scrim = el('div', 'scrim'), sh = el('div', 'sheet' + (o.full ? ' full' : ''));
-    sh.setAttribute('role', 'dialog');
-    sh.innerHTML = `<div class="grab"></div>` + (o.title != null || o.left || o.right ? `<div class="sh"><div class="l"></div><div class="st"></div><div class="r"></div></div>` : '') + `<div class="sb-body"></div>`;
-    if (o.title != null) $('.st', sh).textContent = o.title;
-    const mkBtn = (cfg, slot) => {
-      const b = el('button', 'nb-btn'); b.textContent = cfg.label; if (cfg.bold) b.style.fontWeight = 700;
-      b.onclick = () => cfg.fn(handle); $(slot, sh).appendChild(b); return b;
-    };
-    const body = $('.sb-body', sh);
-    if (typeof o.body === 'string') body.innerHTML = o.body; else if (o.body) body.appendChild(o.body);
-    layer.append(scrim, sh); layer.style.pointerEvents = 'auto';
-    const handle = {
-      el: sh, body, closed: false,
-      close(v) {
-        if (handle.closed) return; handle.closed = true;
-        sh.classList.remove('on'); scrim.classList.remove('on');
-        Sheet.stack = Sheet.stack.filter(x => x !== handle);
-        setTimeout(() => { sh.remove(); scrim.remove(); if (!Sheet.stack.length) layer.style.pointerEvents = 'none'; }, 420);
-        o.onClose && o.onClose(v);
-      },
-      btnL: o.left ? mkBtn(o.left, '.l') : null,
-      btnR: o.right ? mkBtn(o.right, '.r') : null
-    };
-    scrim.onclick = () => handle.close();
-    this.stack.push(handle);
-    raf(() => raf(() => { sh.classList.add('on'); scrim.classList.add('on'); }));
-    /* drag down to dismiss */
+  /* ======================= toasts / dialogs / sheets ======================= */
+  let toastBox;
+  M.toast = function (msg, actions, ms) {
+    if (!toastBox) document.body.append(toastBox = h('div.toasts', { 'aria-live': 'polite' }));
+    msg = M.safe(msg);
+    const t = h('div.toast.glass', null, h('span', null, msg));
+    (actions || []).forEach(([label, fn]) => t.append(h('button', { on: { click: () => { fn(); close(); } } }, label)));
+    while (toastBox.children.length > 1) toastBox.firstChild.remove();
+    toastBox.append(t);
+    let done = false;
+    const close = () => { if (done) return; done = true; t.classList.add('out'); setTimeout(() => t.remove(), 360); };
+    setTimeout(close, ms || 2600);
+    return close;
+  };
+  M.dialog = function (title, text, buttons, cancelLabel) {
+    const scrim = h('div.scrim'), dlg = h('div.dialog.glass', { role: 'dialog' }, h('h3', null, title), text ? h('p', null, text) : null);
+    const acts = h('div.acts');
+    const close = () => { scrim.classList.remove('on'); dlg.classList.remove('on'); setTimeout(() => { scrim.remove(); dlg.remove(); }, 250); M._dialog = null; };
+    buttons.forEach(([l, fn, danger]) => acts.append(h('button' + (danger ? '.danger' : ''), { on: { click: () => { close(); fn && fn(); } } }, l)));
+    acts.append(h('button', { style: { background: 'none', color: 'var(--t2)' }, on: { click: close } }, cancelLabel || 'إلغاء'));
+    dlg.append(acts);
+    scrim.addEventListener('click', close);
+    document.body.append(scrim, dlg);
+    requestAnimationFrame(() => { scrim.classList.add('on'); dlg.classList.add('on'); });
+    M._dialog = close;
+  };
+  const sheets = [];
+  M.sheet = function (o) {
+    const scrim = h('div.scrim'), sh = h('div.sheet', { role: 'dialog' });
+    sh.append(h('div.grab'));
+    if (o.title || o.right) sh.append(h('div.sh-h', null, h('h3', null, o.title || ''), o.right || null));
+    if (o.preview) sh.append(o.preview);
+    const body = h('div.sh-b');
+    if (o.body) body.append(o.body);
+    (o.options || []).forEach(op => { if (!op) return; body.append(h('button.opt' + (op.danger ? '.danger' : ''), { on: { click: () => { if (!op.keep) M.closeSheet(); setTimeout(op.fn, op.keep ? 0 : 120); } } }, icon(op.icon || 'chev'), h('span', null, op.label))); });
+    sh.append(body);
+    document.body.append(scrim, sh);
+    const rec = { scrim, sh, onClose: o.onClose };
+    sheets.push(rec);
+    requestAnimationFrame(() => requestAnimationFrame(() => { scrim.classList.add('on'); sh.classList.add('on'); }));
+    scrim.addEventListener('click', () => M.closeSheet());
+    // drag-down to dismiss from the grab area / header
     let y0 = null, dy = 0;
-    sh.addEventListener('pointerdown', e => {
-      if (e.target.closest('input,textarea,.handle,input[type=range]')) return;
-      const inBody = e.target.closest('.sb-body');
-      if (inBody && inBody.scrollTop > 0) return;
-      y0 = e.clientY; dy = 0;
-    });
-    sh.addEventListener('pointermove', e => {
-      if (y0 == null) return;
-      dy = e.clientY - y0;
-      if (dy > 8) { sh.style.transition = 'none'; sh.style.transform = `translateY(${dy}px)`; }
-    });
-    const up = () => {
-      if (y0 == null) return; y0 = null;
-      sh.style.transition = ''; sh.style.transform = '';
-      if (dy > 110) handle.close();
-    };
-    sh.addEventListener('pointerup', up); sh.addEventListener('pointercancel', up);
-    return handle;
-  },
-  closeTop() { const h = this.stack[this.stack.length - 1]; if (h) { h.close(); return true; } return false; },
+    sh.addEventListener('pointerdown', e => { if (e.target.closest('.sh-b') && body.scrollTop > 0) return; if (e.target.closest('input,textarea,button,.sw,input[type=range]')) return; y0 = e.clientY; dy = 0; sh.style.transition = 'none'; });
+    sh.addEventListener('pointermove', e => { if (y0 == null) return; dy = Math.max(0, e.clientY - y0); if (dy > 4) sh.style.transform = 'translateY(' + dy + 'px)'; });
+    const end = () => { if (y0 == null) return; y0 = null; sh.style.transition = ''; sh.style.transform = ''; if (dy > 90) M.closeSheet(); };
+    sh.addEventListener('pointerup', end); sh.addEventListener('pointercancel', end);
+    return { el: sh, body, close: () => M.closeSheet() };
+  };
+  M.closeSheet = function () {
+    const r = sheets.pop(); if (!r) return false;
+    r.scrim.classList.remove('on'); r.sh.classList.remove('on');
+    setTimeout(() => { r.scrim.remove(); r.sh.remove(); }, 340);
+    r.onClose && r.onClose();
+    return true;
+  };
+  M.sheetOpen = () => sheets.length > 0;
+  M.sw = (on, fn) => { const s = h('button.sw' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(!!on) }); s.addEventListener('click', e => { e.stopPropagation(); const v = !s.classList.contains('on'); s.classList.toggle('on', v); s.setAttribute('aria-checked', String(v)); M.haptic(); fn(v); }); return s; };
+  M.range = (min, max, step, val, fn, onEnd) => {
+    const r = h('input', { type: 'range', min, max, step, value: val });
+    const paint = () => r.style.setProperty('--p', ((r.value - min) / (max - min) * 100) + '%');
+    paint(); r.addEventListener('input', () => { paint(); fn && fn(+r.value); }); if (onEnd) r.addEventListener('change', () => onEnd(+r.value));
+    return r;
+  };
 
-  menu(head, items) {
-    const body = el('div');
-    if (head) body.innerHTML = `<div class="menu-head">${head.art != null ? Art.html(head.art, head.name || head.title, 'sm', head.round) : ''}<div style="min-width:0;flex:1"><div class="t ell" dir="auto">${esc(head.title)}</div><div class="s ell" dir="auto">${esc(head.sub || '')}</div></div></div>`;
-    let grp = el('div', 'menu');
-    const groups = [grp];
-    for (const it of items) {
-      if (!it) { grp = el('div', 'menu'); groups.push(grp); continue; }
-      const b = el('button', 'mi' + (it.danger ? ' danger' : ''));
-      b.innerHTML = `${ic(it.icon || 'chev')}<span class="mi-x">${esc(it.label)}</span>`;
-      b.onclick = () => { h.close(); setTimeout(() => it.fn(), 120); };
-      grp.appendChild(b);
-    }
-    groups.filter(g => g.children.length).forEach(g => body.appendChild(g));
-    const h = this.open({ body });
-    return h;
-  },
-
-  prompt(o) {
-    return new Promise(res => {
-      const body = el('div');
-      body.innerHTML = (o.label ? `<div class="field-l">${esc(o.label)}</div>` : '') +
-        `<div class="field">${o.multiline ? '<textarea></textarea>' : '<input type="text" enterkeyhint="done">'}</div>` + (o.hint ? `<div class="hint">${esc(o.hint)}</div>` : '');
-      const inp = $(o.multiline ? 'textarea' : 'input', body);
-      inp.value = o.value || ''; inp.placeholder = o.placeholder || '';
-      if (o.dir) inp.dir = o.dir; else inp.dir = 'auto';
-      let done = false;
-      const h = this.open({
-        title: o.title, body, full: !!o.multiline,
-        left: { label: 'إلغاء', fn: hh => hh.close() },
-        right: { label: o.ok || 'حفظ', bold: true, fn: hh => { done = true; hh.close(inp.value.trim()); } },
-        onClose: v => res(done ? v : null)
-      });
-      if (!o.multiline) inp.addEventListener('keydown', e => { if (e.key === 'Enter') { done = true; h.close(inp.value.trim()); } });
-      setTimeout(() => inp.focus(), 350);
-    });
-  },
-
-  confirm(text, ok = 'تمام', danger = false) {
-    return new Promise(res => {
-      let v = false;
-      const body = el('div');
-      body.innerHTML = `<div class="hint" style="margin:4px 24px 16px;font-size:16px;color:var(--tx)">${esc(text)}</div><div class="menu"><button class="mi ${danger ? 'danger' : ''}" style="justify-content:center;font-weight:600">${esc(ok)}</button></div><div class="menu"><button class="mi" style="justify-content:center">إلغاء</button></div>`;
-      const btns = $$('.mi', body);
-      const h = this.open({ body, onClose: () => res(v) });
-      btns[0].onclick = () => { v = true; h.close(); };
-      btns[1].onclick = () => h.close();
-    });
-  }
-};
-
-/* =================== navigation shell =================== */
-const TABS = {
-  home: { label: 'الرئيسية', icon: 'home', page: 'home' },
-  new: { label: 'جديد', icon: 'grid', page: 'browse' },
-  radio: { label: 'الراديو', icon: 'radio', page: 'radio' },
-  library: { label: 'المكتبة', icon: 'lib', page: 'library' },
-  folders: { label: 'المجلدات', icon: 'folder', page: 'folders' },
-  favorites: { label: 'المفضلة', icon: 'heart', page: 'favorites' },
-  playlists: { label: 'القوائم', icon: 'list', page: 'playlists' },
-  search: { label: 'البحث', icon: 'search', page: 'search' }
-};
-const Pages = {};
-
-const App = {
-  tab: null, stacks: {}, tabEls: {}, collapsed: false,
-
-  visibleTabs() {
-    let t = (S.tabs || DEF_SETTINGS.tabs).filter(k => TABS[k] && k !== 'search');
-    if (S.localOnly) t = t.filter(k => k !== 'radio');
+  /* ======================= navigation shell ======================= */
+  const TABDEF = {
+    home: { label: 'الرئيسية', icon: 'home' }, new: { label: 'جديد', icon: 'grid' }, radio: { label: 'الراديو', icon: 'radio' },
+    library: { label: 'المكتبة', icon: 'library' }, folders: { label: 'المجلدات', icon: 'folder' }, favorites: { label: 'المفضلة', icon: 'star' },
+    playlists: { label: 'القوائم', icon: 'playlist' }, search: { label: 'البحث', icon: 'search' }
+  };
+  M.TABDEF = TABDEF;
+  const S = M.shell = { tab: null, stacks: {}, views: {} };
+  M.visibleTabs = function () {
+    let t = M.prefs.tabs.filter(k => TABDEF[k] && k !== 'search');
+    if (M.prefs.localOnly) t = t.filter(k => k !== 'radio');
     if (!t.includes('library')) t.push('library');
-    return t.slice(0, 5);
-  },
+    return t.slice(0, 4);
+  };
 
-  init() {
-    this.buildBar();
-    const first = this.visibleTabs()[0];
-    this.select(Store.get('lastTab', first) in TABS && (this.visibleTabs().includes(Store.get('lastTab')) || Store.get('lastTab') === 'search') ? Store.get('lastTab') : first, true);
-    $('#searchBubble').onclick = () => this.select('search');
-    this.initMini();
-    this.updateDockSpace();
-    Bus.on('lib', () => this.refreshAll());
-    window.addEventListener('resize', debounce(() => { this.placeLens(); this.updateDockSpace(); }, 120));
-  },
-
-  buildBar() {
-    const tabs = this.visibleTabs();
-    const bar = $('#tabbar');
-    bar.innerHTML = '<div class="lens"></div>' + tabs.map(k => `<button class="tb" role="tab" data-tab="${k}" aria-label="${TABS[k].label}">${ic(TABS[k].icon, 'o')}${ic(TABS[k].icon + '-f', 'f')}<span class="lb">${TABS[k].label}</span></button>`).join('');
-    const side = $('#side');
-    side.innerHTML = `<div class="sb-h">Musicy</div>` + tabs.concat('search').map(k => `<button class="sb tap" data-tab="${k}">${ic(TABS[k].icon)}<span>${TABS[k].label}</span></button>`).join('');
-    side.onclick = e => { const b = e.target.closest('.sb'); if (b) this.select(b.dataset.tab); };
-    if (!bar._wired) { this.wireBar(bar); bar._wired = true; }
-    this.markBar();
-  },
-
-  markBar() {
-    $$('#tabbar .tb').forEach(b => b.classList.toggle('on', b.dataset.tab === this.tab));
-    $$('#side .sb').forEach(b => b.classList.toggle('on', b.dataset.tab === this.tab));
-    $('#searchBubble').classList.toggle('on', this.tab === 'search');
-    this.placeLens();
-  },
-
-  placeLens(x) {
-    const bar = $('#tabbar'), lens = $('.lens', bar); if (!lens) return;
-    const btn = $(`.tb[data-tab="${this.tab}"]`, bar);
-    const br = bar.getBoundingClientRect();
-    if (x != null) {
-      const w = (br.width - 8) / Math.max(1, $$('.tb', bar).length);
-      const left = clamp(x - br.left - w / 2, 4, br.width - 4 - w);
-      lens.style.width = w + 'px'; lens.style.transform = `translateX(${left - 4}px)`; lens.style.opacity = 1; lens.style.left = '4px';
+  M.buildShell = function () {
+    const app = M.$('#app');
+    M.clear(app);
+    S.sidebar = h('nav.sidebar.glass');
+    S.main = h('main.main');
+    S.dock = h('div.dock');
+    app.append(S.sidebar, S.main, S.dock);
+    S.tabbar = h('div.tabbar.glass', { role: 'tablist' });
+    S.search = h('button.searchbub.glass', { 'aria-label': 'البحث', on: { click: () => M.showTab('search') } }, icon('search'));
+    S.mini = buildMini();
+    S.dock.append(S.mini, S.tabbar, S.search);
+    renderTabs();
+    M.on('pref:tabs', renderTabs); M.on('pref:localOnly', renderTabs);
+    M.on('library', renderSidebar); M.on('playlists', renderSidebar);
+    setInsets();
+  };
+  function renderTabs() {
+    M.clear(S.tabbar);
+    for (const k of M.visibleTabs()) {
+      S.tabbar.append(h('button.tab' + (S.tab === k ? '.on' : ''), { role: 'tab', 'data-k': k, on: { click: () => tabTap(k) } }, icon(TABDEF[k].icon), h('span.ell', null, TABDEF[k].label)));
+    }
+    if (S.tab && S.tab !== 'search' && !M.visibleTabs().includes(S.tab)) M.showTab(M.visibleTabs()[0]);
+    renderSidebar();
+  }
+  function renderSidebar() {
+    if (!S.sidebar) return;
+    M.clear(S.sidebar);
+    const inp = h('input', { placeholder: 'ابحث', on: { focus: () => M.showTab('search'), input: e => { M.showTab('search'); M.searchSet && M.searchSet(e.target.value); } } });
+    S.sidebar.append(h('div.sfield', null, icon('search'), inp));
+    for (const k of M.visibleTabs()) S.sidebar.append(h('button.sitem' + (S.tab === k ? '.on' : ''), { on: { click: () => tabTap(k) } }, icon(TABDEF[k].icon), TABDEF[k].label));
+    S.sidebar.append(h('h4', null, 'المكتبة'));
+    [['songs', 'الأغاني', 'note'], ['albums', 'الألبومات', 'album'], ['artists', 'الفنانون', 'person'], ['folders', 'المجلدات', 'folder'], ['favorites', 'المفضلة', 'star']].forEach(([k, l, ic]) =>
+      S.sidebar.append(h('button.sitem', { on: { click: () => { M.showTab('library'); M.push(M.libPage(k)); } } }, icon(ic), l)));
+    S.sidebar.append(h('h4', null, h('span', null, 'قوائم التشغيل'), h('button.cbtn.acc', { 'aria-label': 'قائمة جديدة', on: { click: () => M.newPlaylistSheet() } }, icon('plus'))));
+    D.playlists.filter(p => !p.folder).slice(0, 30).forEach(p => S.sidebar.append(h('button.sitem', { on: { click: () => { M.showTab('library'); M.push(M.playlistPage(p.id)); } } }, icon('playlist'), h('span.ell', null, p.name))));
+  }
+  function tabTap(k) {
+    if (S.tab === k) {
+      const st = S.stacks[k];
+      if (st.length > 1) M.pop(); else { const sc = st[0].scroller; sc.scrollTo({ top: 0, behavior: 'smooth' }); }
       return;
     }
-    if (!btn) { lens.style.opacity = 0; return; }
-    const r = btn.getBoundingClientRect();
-    lens.style.left = '4px'; lens.style.opacity = 1;
-    lens.style.width = r.width + 'px';
-    lens.style.transform = `translateX(${r.left - br.left - 4}px)`;
-  },
-
-  /* tap or slide across the floating bar; the glass lens follows the finger */
-  wireBar(bar) {
-    let st = null;
-    const tabAt = x => { const bs = $$('.tb', bar); let best = null, bd = 1e9; for (const b of bs) { const r = b.getBoundingClientRect(); const d = Math.abs(r.left + r.width / 2 - x); if (d < bd) { bd = d; best = b; } } return best; };
-    bar.addEventListener('pointerdown', e => {
-      if (e.button > 0) return;
-      st = { x: e.clientX, y: e.clientY, drag: false, id: e.pointerId };
-      try { bar.setPointerCapture(e.pointerId); } catch (_) {}
-    });
-    bar.addEventListener('pointermove', e => {
-      if (!st || this.collapsed) return;
-      if (!st.drag && Math.abs(e.clientX - st.x) > 8) { st.drag = true; bar.classList.add('drag'); $('.lens', bar).classList.add('big'); }
-      if (st.drag) {
-        this.placeLens(e.clientX);
-        const b = tabAt(e.clientX);
-        if (b && b !== st.hover) { st.hover = b; N.haptic(); $$('.tb', bar).forEach(x => x.style.color = x === b ? 'var(--accent)' : ''); }
-      }
-    });
-    const finish = e => {
-      if (!st) return;
-      const s = st; st = null;
-      try { bar.releasePointerCapture(s.id); } catch (_) {}
-      bar.classList.remove('drag'); $('.lens', bar).classList.remove('big');
-      $$('.tb', bar).forEach(x => x.style.color = '');
-      if (e.type === 'pointercancel' && !s.drag) { this.placeLens(); return; }
-      if (this.collapsed) { this.setCollapsed(false); return; }
-      const b = tabAt(e.clientX != null && e.type !== 'pointercancel' ? e.clientX : s.x);
-      if (b) this.select(b.dataset.tab); else this.placeLens();
-    };
-    bar.addEventListener('pointerup', finish);
-    bar.addEventListener('pointercancel', finish);
-    bar.addEventListener('click', e => { if (e.detail === 0) { const b = e.target.closest('.tb'); if (b) this.select(b.dataset.tab); } });
-  },
-
-  tabEl(t) {
-    if (!this.tabEls[t]) { const e = el('section', 'tab'); e.dataset.tab = t; $('#tabs').appendChild(e); this.tabEls[t] = e; this.stacks[t] = []; }
-    return this.tabEls[t];
-  },
-
-  select(t, initial) {
-    if (!TABS[t]) t = 'library';
-    const host = this.tabEl(t);
-    if (t === this.tab && !initial) {
-      const st = this.stacks[t];
-      if (st.length > 1) this.pop(t);
-      else { const top = st[0]; if (top) top.scroller.scrollTo({ top: 0, behavior: 'smooth' }); this.setCollapsed(false); }
-      return;
+    M.showTab(k);
+  }
+  M.showTab = function (k) {
+    if (!S.stacks[k]) {
+      const view = h('div.tabview', { 'data-tab': k });
+      S.main.append(view);
+      S.views[k] = view; S.stacks[k] = [];
+      const root = M.roots[k] ? M.roots[k]() : M.libPage(k)();
+      pushInto(k, root, true);
     }
-    if (this.tab && this.tabEls[this.tab]) this.tabEls[this.tab].classList.remove('on');
-    this.tab = t;
-    host.classList.add('on');
-    if (!this.stacks[t].length) this.push(t, TABS[t].page, {}, false);
-    else { const top = this.top(); if (top && top.dirty) this.render(top); }
-    Store.set('lastTab', t);
-    this.setCollapsed(false);
-    this.markBar();
-    const top = this.top(); if (top && top.onShow) top.onShow();
-  },
+    S.tab = k;
+    for (const key in S.views) S.views[key].classList.toggle('on', key === k);
+    M.$$('.tab', S.tabbar).forEach(b => b.classList.toggle('on', b.dataset.k === k));
+    S.search.classList.toggle('on', k === 'search');
+    renderSidebar();
+    expandDock();
+    const top = S.stacks[k][S.stacks[k].length - 1];
+    top && top.onShow && top.onShow();
+  };
 
-  top(t = this.tab) { const s = this.stacks[t]; return s && s[s.length - 1]; },
-
-  makePage(name, params) {
-    const pg = { name, params: params || {}, cleanup: [], actions: [], title: '', dirty: false };
-    const e = el('section', 'page');
-    e.innerHTML = `<header class="nb"><div class="nb-bg glass"></div><div class="nb-title"></div><div class="nb-sp"></div></header><div class="scroller"><div class="content"></div><div class="bottom-pad"></div></div>`;
-    pg.el = e; pg.nb = $('.nb', e); pg.scroller = $('.scroller', e); pg.content = $('.content', e);
-    (Pages[name] || Pages.missing)(pg);
-    pg.life = pg.cleanup.splice(0);   // subscriptions that live as long as the page
+  /** page factory: def = {title, large, back, actions:[el], build(body, page), onShow, destroy} */
+  M.page = function (def) {
+    const el = h('section.page');
+    const scroller = h('div.scroller');
+    const bg = h('div.bg.glass');
+    const ctitle = h('div.ctitle.ell', null, def.title || '');
+    const topbar = h('header.topbar', null, bg);
+    const pg = { def, el, scroller, topbar, title: def.title };
+    if (def.back) topbar.append(h('button.cbtn.glass', { 'aria-label': 'رجوع', on: { click: () => M.pop() } }, icon('back')));
+    topbar.append(ctitle, h('div.sp'));
+    (def.actions || []).forEach(a => topbar.append(a));
+    if (def.large !== false && def.title) {
+      const bt = h('div.bigtitle', null, h('h1', null, def.title, def.sub ? h('span.sub', null, def.sub) : null));
+      scroller.append(bt);
+      pg.big = bt;
+    } else if (def.title && !def.hero) topbar.classList.add('solid');
+    el.append(scroller, topbar);
+    let lastY = 0;
+    const onScroll = M.raf(() => {
+      const y = scroller.scrollTop;
+      const solid = def.large === false && !def.hero ? true : y > (def.hero ? 220 : 44);
+      topbar.classList.toggle('solid', solid);
+      if (def.onScroll) def.onScroll(y);
+      if (y > lastY + 6 && y > 80) compactDock(); else if (y < lastY - 6) expandDock();
+      lastY = y;
+    });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    pg.refresh = () => { M.clear(scroller); if (pg.big) scroller.append(pg.big); def.build(scroller, pg); };
+    def.build(scroller, pg);
     return pg;
-  },
-
-  render(pg) {
-    for (const f of pg.cleanup.splice(0)) try { f(); } catch (_) {}
-    const keep = pg.scroller.scrollTop;
-    pg.content.innerHTML = '';
-    if (pg.search) pg.content.style.paddingTop = '0';
-    if (!pg.noLarge) { const h = el('h1', 'lt'); h.textContent = pg.title; pg.content.appendChild(h); }
-    pg.body = el('div', 'pbody'); pg.content.appendChild(pg.body);
-    pg.build(pg.body, pg);
-    $('.nb-title', pg.el).textContent = pg.title;
-    this.buildNav(pg);
-    pg.dirty = false;
-    pg.scroller.scrollTop = keep;
-  },
-
-  buildNav(pg) {
-    const nb = pg.nb;
-    $$('.nb-btn', nb).forEach(b => b.remove());
-    const depth = this.stacks[pg.tab] ? this.stacks[pg.tab].indexOf(pg) : 0;
-    if (depth > 0) {
-      const b = el('button', 'nb-btn glass tap'); b.setAttribute('aria-label', 'رجوع');
-      b.innerHTML = ic('back', 'flip'); b.onclick = () => this.pop(pg.tab);
-      nb.insertBefore(b, $('.nb-sp', nb));
-    }
-    for (const a of pg.actions) {
-      const b = el('button', 'nb-btn glass tap'); b.setAttribute('aria-label', a.label || '');
-      b.innerHTML = a.text ? `<span style="font-size:15px;font-weight:600;padding:0 4px">${esc(a.text)}</span>` : ic(a.icon);
-      if (a.text) { b.style.width = 'auto'; b.style.padding = '0 12px'; b.style.borderRadius = '22px'; }
-      b.onclick = () => a.fn(b);
-      nb.appendChild(b);
-    }
-  },
-
-  wireScroll(pg) {
-    let last = 0, solid = false, pend = false;
-    pg.scroller.addEventListener('scroll', () => {
-      if (pend) return; pend = true;
-      raf(() => {
-        pend = false;
-        const y = pg.scroller.scrollTop;
-        const s = y > (pg.noLarge ? 8 : 44);
-        if (s !== solid) { solid = s; pg.nb.classList.toggle('solid', s); }
-        const dy = y - last; last = y;
-        if (y < 60) this.setCollapsed(false);
-        else if (dy > 7) this.setCollapsed(true);
-        else if (dy < -10) this.setCollapsed(false);
-      });
-    }, { passive: true });
-  },
-
-  push(t, name, params, animate = true) {
-    const host = this.tabEl(t);
-    const pg = this.makePage(name, params);
-    pg.tab = t;
-    const st = this.stacks[t];
+  };
+  function pushInto(tab, pg, root) {
+    const st = S.stacks[tab];
     const prev = st[st.length - 1];
     st.push(pg);
-    host.appendChild(pg.el);
-    this.render(pg);
-    this.wireScroll(pg);
-    if (animate && prev) {
-      pg.el.classList.add('enter');
-      pg.el.getBoundingClientRect();
-      pg.el.classList.add('anim'); prev.el.classList.add('anim');
-      pg.el.classList.remove('enter'); prev.el.classList.add('under');
-      setTimeout(() => { pg.el.classList.remove('anim'); prev.el.classList.remove('anim'); prev.el.classList.add('off'); }, 440);
-    } else if (prev) { prev.el.classList.add('under', 'off'); }
-    this.setCollapsed(false);
+    S.views[tab].append(pg.el);
+    if (!root) { pg.el.classList.add('enter'); setTimeout(() => { pg.el.classList.remove('enter'); prev && prev.el.classList.add('under'); }, 330); }
+    if (pg.def.subs) pg.unsubs = pg.def.subs.map(([ch, fn]) => M.on(ch, () => fn(pg)));
+    pg.def.onShow && pg.def.onShow(pg);
+  }
+  M.push = function (pgOrFactory) {
+    const pg = typeof pgOrFactory === 'function' ? pgOrFactory() : pgOrFactory;
+    if (S.tab === 'search' && M.searchBlur) M.searchBlur();
+    pushInto(S.tab, pg, false);
+    expandDock();
     return pg;
-  },
-
-  go(name, params) { const pg = this.push(this.tab, name, params, true); if (pg.onShow) pg.onShow(); return pg; },
-
-  pop(t = this.tab) {
-    const st = this.stacks[t];
-    if (st.length < 2) return false;
-    const pg = st.pop(), prev = st[st.length - 1];
-    prev.el.classList.remove('off');
-    if (prev.dirty) this.render(prev);
-    prev.el.getBoundingClientRect();
-    prev.el.classList.add('anim'); pg.el.classList.add('anim');
-    prev.el.classList.remove('under'); pg.el.classList.add('enter');
-    setTimeout(() => { for (const f of pg.cleanup.concat(pg.life || [])) try { f(); } catch (_) {} pg.el.remove(); prev.el.classList.remove('anim'); }, 440);
-    this.buildNav(prev);
-    if (prev.onShow) prev.onShow();
-    this.setCollapsed(false);
+  };
+  M.pop = function () {
+    const st = S.stacks[S.tab];
+    if (!st || st.length < 2) return false;
+    const pg = st.pop();
+    const prev = st[st.length - 1];
+    prev.el.classList.remove('under');
+    pg.el.classList.add('leave');
+    setTimeout(() => pg.el.remove(), 260);
+    (pg.unsubs || []).forEach(f => f());
+    pg.def.destroy && pg.def.destroy(pg);
+    prev.def.onShow && prev.def.onShow(prev);
     return true;
-  },
+  };
+  M.curPage = () => { const st = S.stacks[S.tab]; return st && st[st.length - 1]; };
+  M.refreshAll = function () { for (const k in S.stacks) for (const pg of S.stacks[k]) pg.refresh(); };
 
-  back() {
-    if (Sheet.closeTop()) return true;
-    if (NP.isOpen) { NP.close(); return true; }
-    if (this.pop()) return true;
-    const first = this.visibleTabs()[0];
-    if (this.tab !== first) { this.select(first); return true; }
-    return false;
-  },
-
-  refreshAll() {
-    for (const t in this.stacks) for (const pg of this.stacks[t]) {
-      if (pg.keepOnLib) continue;
-      if (pg === this.top(t) && t === this.tab) this.render(pg); else pg.dirty = true;
-    }
-  },
-
-  rebuildTabs() {
-    const vis = this.visibleTabs();
-    this.buildBar();
-    if (this.tab !== 'search' && !vis.includes(this.tab)) this.select(vis[0]);
-    else this.markBar();
-  },
-
-  setCollapsed(c) {
-    if (window.innerWidth >= 900) c = false;
-    if (c === this.collapsed) return;
-    this.collapsed = c;
-    $('#dock').classList.toggle('collapsed', c);
-    setTimeout(() => this.placeLens(), 440);
-  },
-
-  updateDockSpace() {
-    const miniOn = !$('#mini').classList.contains('hidden');
-    $('#dock').classList.toggle('nomini', !miniOn);
-    const ib = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ib')) || 0;
+  /* dock compaction (iOS 26 behaviour) */
+  function compactDock() { if (window.innerWidth < 900) S.dock && S.dock.classList.add('compact'); }
+  function expandDock() { S.dock && S.dock.classList.remove('compact'); }
+  M.expandDock = expandDock;
+  function setInsets() {
+    const hasMini = !!P.cur();
     const wide = window.innerWidth >= 900;
-    const space = wide ? (miniOn ? 56 + 24 : 16) + ib : 62 + 10 + ib + 16 + (miniOn ? 56 + 8 : 0);
-    document.documentElement.style.setProperty('--dock-space', space + 'px');
-  },
+    const inset = wide ? (hasMini ? 100 : 20) : (hasMini ? 10 + 62 + 8 + 58 + 18 : 10 + 62 + 18);
+    document.documentElement.style.setProperty('--bottom-inset', inset + 'px');
+  }
+  M.setInsets = setInsets;
+  window.addEventListener('resize', M.debounce(() => { setInsets(); }, 120));
 
-  /* ---------- mini player ---------- */
-  initMini() {
-    const m = $('#mini');
-    m.innerHTML = `<div class="m-art"></div><div class="mt"><div class="t ell" dir="auto"></div><div class="s ell" dir="auto"></div></div>
-      <button class="mb pp" aria-label="تشغيل">${ic('play')}</button><button class="mb nx" aria-label="التالي">${ic('next')}</button>`;
-    const upd = () => {
-      const c = Player.cur();
-      m.classList.toggle('hidden', !c);
-      this.updateDockSpace();
-      if (!c) return;
-      const radio = Player.isRadio();
-      const artKey = radio ? 'r' + c.id : c.art + '|' + c.id;
-      if (m._art !== artKey) { m._art = artKey; $('.m-art', m).innerHTML = radio ? Radio.artHTML(c, '') : Art.html(c.art, c.alb || c.t); }
-      $('.t', m).textContent = radio ? c.name : c.t;
-      $('.s', m).innerHTML = radio ? `<span class="live-dot">●</span> بث مباشر` : esc(c.ar);
-    };
-    const updP = () => { $('.pp', m).innerHTML = ic(Player.playing ? 'pause' : 'play'); $('.pp', m).setAttribute('aria-label', Player.playing ? 'إيقاف مؤقت' : 'تشغيل'); };
-    Bus.on('track', upd); Bus.on('play', updP); upd(); updP();
-    $('.pp', m).onclick = e => { e.stopPropagation(); Player.toggle(); };
-    $('.nx', m).onclick = e => { e.stopPropagation(); Player.next(); };
-    /* swipe to change song, tap to open the full player */
-    let sx = null, dx = 0, moved = false;
-    m.addEventListener('pointerdown', e => { if (e.target.closest('.mb')) return; sx = e.clientX; dx = 0; moved = false; });
-    m.addEventListener('pointermove', e => {
-      if (sx == null) return; dx = e.clientX - sx;
-      if (Math.abs(dx) > 10) { moved = true; const inner = $('.mt', m); inner.style.transition = 'none'; inner.style.transform = `translateX(${dx * .6}px)`; inner.style.opacity = 1 - Math.min(.7, Math.abs(dx) / 220); }
+  /* ======================= Mini player (bottom accessory) ======================= */
+  function buildMini() {
+    const cv = h('div.cv');
+    const tt = h('b.ell.bidi'), sub = h('small.ell.bidi');
+    const slide = h('div.slide', null, cv, h('div.meta', null, tt, sub));
+    const pp = h('button.mb', { 'aria-label': 'تشغيل' , on: { click: e => { e.stopPropagation(); M.haptic(); P.toggle(); } } });
+    const nx = h('button.mb', { 'aria-label': 'التالي', on: { click: e => { e.stopPropagation(); M.haptic(); if (P.isRadio()) M.setFav(P.cur(), !M.isFav(P.cur())); else P.next(); } } });
+    const wide = h('div.wide', null,
+      h('button.mb', { 'aria-label': 'السابق', on: { click: e => { e.stopPropagation(); P.prev(); } } }, icon('prev')));
+    const prog = h('div.prog', null, h('i'));
+    const el = h('div.mini.glass.off', { role: 'button', 'aria-label': 'افتح شاشة التشغيل' }, slide, wide, pp, nx, prog);
+    el.addEventListener('click', () => M.openNowPlaying());
+    // gestures: horizontal swipe = change track, swipe up = open
+    let x0, y0, dx = 0, dy = 0, mode = null;
+    el.addEventListener('pointerdown', e => { if (e.target.closest('.mb')) return; x0 = e.clientX; y0 = e.clientY; dx = dy = 0; mode = null; });
+    el.addEventListener('pointermove', e => {
+      if (x0 == null) return;
+      dx = e.clientX - x0; dy = e.clientY - y0;
+      if (!mode && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) mode = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      if (mode === 'x' && !P.isRadio()) slide.style.transform = 'translateX(' + dx + 'px)';
     });
-    const up = e => {
-      if (sx == null) return; sx = null;
-      const inner = $('.mt', m); inner.style.transition = 'transform .3s var(--ease),opacity .3s'; inner.style.transform = ''; inner.style.opacity = '';
-      if (moved && Math.abs(dx) > 70) { N.haptic(); (dx > 0) === (document.dir === 'rtl') ? Player.next() : Player.prev(); }
-      else if (!moved && e.type === 'pointerup') NP.open();
+    const end = () => {
+      if (x0 == null) return;
+      const w = el.offsetWidth; x0 = null;
+      if (mode === 'x' && !P.isRadio()) {
+        if (Math.abs(dx) > w * 0.28) {
+          const forward = M.rtl() ? dx > 0 : dx < 0;
+          slide.style.transition = 'transform .2s'; slide.style.transform = 'translateX(' + (dx > 0 ? w : -w) + 'px)';
+          M.haptic(); setTimeout(() => { slide.style.transition = 'none'; slide.style.transform = 'translateX(' + (dx > 0 ? -w : w) + 'px)'; forward ? P.next() : P.prev();
+            requestAnimationFrame(() => { slide.style.transition = 'transform .28s cubic-bezier(.3,1.3,.5,1)'; slide.style.transform = ''; }); }, 200);
+        } else { slide.style.transition = 'transform .3s cubic-bezier(.3,1.4,.5,1)'; slide.style.transform = ''; }
+        setTimeout(() => { slide.style.transition = ''; }, 520);
+        el.addEventListener('click', stop, { capture: true, once: true });
+      } else if (mode === 'y' && dy < -36) { el.addEventListener('click', stop, { capture: true, once: true }); M.openNowPlaying(); }
+      else if (mode) el.addEventListener('click', stop, { capture: true, once: true });
+      mode = null;
     };
-    m.addEventListener('pointerup', up); m.addEventListener('pointercancel', up);
-  },
+    const stop = e => e.stopPropagation();
+    el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
 
-  relocate(song) {
-    if (!song) return;
-    App._relocating = song.id;
-    N.pickFiles(false, 'relocate');
+    const render = () => {
+      const id = P.cur();
+      el.classList.toggle('off', !id);
+      setInsets();
+      if (!id) return;
+      const radio = P.isRadio();
+      if (radio) {
+        const s = M.stationById(id);
+        M.clear(cv).append(M.stationCover(s, 42), h('span.live'));
+        tt.textContent = M.stName(s); sub.textContent = P.radioMeta || M.stSub(s);
+      } else {
+        const t = M.track(id);
+        if (!t) return;
+        M.clear(cv).append(M.trackCover(t, 42));
+        tt.textContent = M.tTitle(t); sub.textContent = M.tArtist(t);
+      }
+      prog.classList.toggle('live', radio);
+      M.clear(nx).append(radio ? icon(M.isFav(id) ? 'starf' : 'star') : icon('next'));
+      nx.setAttribute('aria-label', radio ? 'المفضلة' : 'التالي');
+      renderState();
+    };
+    const renderState = () => { M.clear(pp).append(icon(P.playing ? 'pause' : 'play')); pp.setAttribute('aria-label', P.playing ? 'إيقاف مؤقت' : 'تشغيل'); };
+    const bar = prog.firstChild;
+    const renderPos = () => { if (P.isRadio()) return; const d = P.dur || (P.curTrack() || {}).dur || 0; bar.style.transform = 'scaleX(' + (d ? M.clamp(P.livePos() / d, 0, 1) : 0) + ')'; };
+    M.on('track', render); M.on('fav', render); M.on('meta', render); M.on('library', render);
+    M.on('state', () => { renderState(); renderPos(); });
+    setInterval(() => { if (P.playing && !document.hidden) renderPos(); }, 500);
+    M.renderMini = render;
+    return el;
   }
-};
 
-/* =================== context menus =================== */
-const Menus = {
-  song(s, ctx) {
-    const fav = Lib.isFav(s.id);
-    const items = [
-      { icon: 'next1', label: 'شغّلها بعد دي', fn: () => Player.playNext([s]) },
-      { icon: 'queue', label: 'ضيفها لقائمة الانتظار', fn: () => Player.addToQueue([s]) },
-      { icon: 'list', label: 'ضيفها لقائمة تشغيل', fn: () => Menus.addToPlaylist([s]) },
-      null,
-      { icon: fav ? 'heart-f' : 'heart', label: fav ? 'شيلها من المفضلة' : 'ضيفها للمفضلة', fn: () => { const on = Lib.toggleFav(s.id); Toast.show(on ? 'اتضافت للمفضلة' : 'اتشالت من المفضلة', { icon: on ? 'heart-f' : 'heart' }); } },
-      { icon: Pins.has('song', s.id) ? 'pin-f' : 'pin', label: Pins.has('song', s.id) ? 'شيل التثبيت' : 'ثبّتها في المكتبة', fn: () => { if (Pins.toggle('song', s.id)) Toast.show('اتثبّتت في أعلى المكتبة', { icon: 'pin-f' }); } },
-      { icon: 'lyrics', label: Lyrics.get(s.id) ? 'عدّل الكلمات' : 'ضيف الكلمات', fn: () => NP.editLyrics(s) },
-      null,
-      { icon: 'album', label: 'روح للألبوم', fn: () => { NP.close(); App.go('album', { key: s.albKey }); } },
-      { icon: 'person', label: 'روح للفنان', fn: () => { NP.close(); App.go('artist', { key: s.artKey }); } },
-      null,
-      { icon: 'bell', label: 'خليها نغمة الرنين', fn: () => Menus.ring(s, false) },
-      { icon: 'clock', label: 'خليها صوت المنبه', fn: () => Menus.ring(s, true) }
-    ];
-    if (ctx && ctx.removeLabel) items.push(null, { icon: 'trash', label: ctx.removeLabel, danger: true, fn: ctx.remove });
-    else items.push(null, { icon: 'trash', label: 'شيلها من المكتبة', danger: true, fn: async () => { if (await Sheet.confirm('هتختفي من مكتبتك بس، الملف نفسه مش هيتمسح من الجهاز.', 'شيلها', true)) Lib.hide(s.id); } });
-    Sheet.menu({ art: s.art, name: s.alb || s.t, title: s.t, sub: s.ar }, items);
-  },
+  /* ======================= list building blocks ======================= */
+  /** Song row. opts: {onPlay, idx, num, menu, handle, ctxList} */
+  M.songRow = function (t, opts) {
+    opts = opts || {};
+    const playing = P.cur() === t.id;
+    const cov = opts.num != null ? h('span.idx.num', null, playing ? M.eqbars(P.playing) : String(opts.num)) : M.trackCover(t, 48);
+    if (opts.num == null && playing) cov.append(h('span.eq', null, M.eqbars(P.playing)));
+    const sub = opts.line ? h('small.ell.lyr.bidi', null, '«' + opts.line + '»') : h('small.ell.bidi', null, opts.sub != null ? opts.sub : (M.tArtist(t) + (M.tAlbum(t) && !opts.noAlbum ? ' • ' + M.tAlbum(t) : '')));
+    const right = h('div.tr');
+    if (t.fav) right.append(icon('starf', 'star'));
+    if (opts.right) right.append(opts.right);
+    if (opts.menu !== false) right.append(h('button.more', { 'aria-label': 'خيارات', on: { click: e => { e.stopPropagation(); M.songMenu(t, opts); } } }, icon('more')));
+    if (opts.handle) right.append(h('span.handle', { 'aria-label': 'اسحب لإعادة الترتيب' }, icon('lines')));
+    const row = h('div.row' + (playing ? '.playing' : ''), { role: 'button', tabindex: 0, 'data-id': t.id }, cov, h('div.tx', null, h('b.ell.bidi', null, M.tTitle(t)), sub), right);
+    row.addEventListener('click', () => { M.haptic(); opts.onPlay && opts.onPlay(); });
+    let lp;
+    row.addEventListener('pointerdown', e => { if (e.target.closest('.handle,.more')) return; lp = setTimeout(() => { lp = null; M.haptic(1); M.songMenu(t, opts); row.addEventListener('click', ev => ev.stopImmediatePropagation(), { capture: true, once: true }); }, 520); });
+    ['pointerup', 'pointercancel', 'pointerleave', 'pointermove'].forEach(ev => row.addEventListener(ev, e => { if (ev === 'pointermove' && Math.abs(e.movementX) + Math.abs(e.movementY) < 3) return; clearTimeout(lp); }));
+    return row;
+  };
+  M.markPlaying = function () {
+    const id = P.cur();
+    M.$$('.row[data-id]').forEach(r => {
+      const on = r.dataset.id === id;
+      if (on === r.classList.contains('playing') && !on) return;
+      r.classList.toggle('playing', on);
+      const old = r.querySelector('.cover .eq'); if (old) old.remove();
+      const idx = r.querySelector('.idx');
+      if (on) {
+        if (idx) { idx.dataset.n = idx.dataset.n || idx.textContent; M.clear(idx).append(M.eqbars(P.playing)); }
+        else { const c = r.querySelector('.cover'); c && c.append(h('span.eq', null, M.eqbars(P.playing))); }
+      } else if (idx && idx.dataset.n) { idx.textContent = idx.dataset.n; }
+    });
+  };
+  M.on('track', M.markPlaying);
+  M.on('state', () => M.$$('.row.playing .eqbars').forEach(b => b.classList.toggle('paused', !P.playing)));
 
-  ring(s, alarm) {
-    const r = alarm ? N.setAlarm(s.u) : N.setRingtone(s.u);
-    if (r === 'ok') Toast.show(alarm ? 'بقت صوت المنبه' : 'بقت نغمة الرنين', { icon: 'bell' });
-    else if (r === 'perm') Toast.show('اسمح للتطبيق يغيّر الإعدادات، وبعدين جرّب تاني', { ms: 4000 });
-    else Toast.show('مش قادرين نعملها نغمة دلوقتي، جرّب أغنية تانية');
-  },
+  /** Swipe on a row: toward start = play next; toward end = reveal favourite / remove (+ undo). */
+  M.swipeRow = function (row, o) {
+    const wrap = h('div.swipewrap');
+    wrap.append(row);
+    let startAct = null, endActs = null; // created lazily on first swipe (keeps long lists light)
+    function ensure() {
+      if (startAct) return;
+      endActs = h('div.acts.end');
+      startAct = h('div.acts.start', null, h('button', { style: { background: 'var(--acc)' } }, icon('queue'), o.startLabel || 'بعد دي'));
+      (o.end || []).forEach(([label, ic, color, fn]) => endActs.append(h('button', { style: { background: color }, on: { click: e => { e.stopPropagation(); reset(); fn(); } } }, icon(ic), label)));
+      wrap.prepend(startAct, endActs);
+    }
+    let x0, y0, dx = 0, mode = null, open = 0;
+    const W = () => (o.end || []).length * 78;
+    const sgn = () => M.rtl() ? 1 : -1; // + = toward start in RTL (finger to the right)
+    function set(x, anim) { ensure(); row.style.transition = anim ? 'transform .25s cubic-bezier(.3,.9,.3,1)' : 'none'; row.style.transform = x ? 'translateX(' + x + 'px)' : ''; startAct.style.visibility = (x * sgn() > 0) ? 'visible' : 'hidden'; endActs.style.visibility = (x * sgn() < 0) ? 'visible' : 'hidden'; }
+    function reset() { open = 0; set(0, true); }
+    row.addEventListener('pointerdown', e => { if (e.target.closest('.handle')) return; x0 = e.clientX; y0 = e.clientY; dx = 0; mode = null; });
+    row.addEventListener('pointermove', e => {
+      if (x0 == null) return;
+      const ddx = e.clientX - x0, ddy = e.clientY - y0;
+      if (!mode && (Math.abs(ddx) > 12 || Math.abs(ddy) > 10)) mode = Math.abs(ddx) > Math.abs(ddy) * 1.3 ? 'x' : 'y';
+      if (mode !== 'x') return;
+      dx = ddx + open;
+      const toStart = dx * sgn();
+      set(toStart > 0 ? Math.min(toStart, 110) * sgn() : Math.max(toStart, -W() - 30) * sgn());
+    });
+    const end = () => {
+      if (x0 == null) return; x0 = null;
+      if (mode !== 'x') { mode = null; return; }
+      row.addEventListener('click', ev => ev.stopImmediatePropagation(), { capture: true, once: true });
+      const toStart = dx * sgn();
+      if (toStart > 70) { M.haptic(); o.start && o.start(); reset(); }
+      else if (toStart < -W() / 2 && W()) { open = -W() * sgn(); set(open, true); }
+      else reset();
+      mode = null;
+    };
+    row.addEventListener('pointerup', end); row.addEventListener('pointercancel', end);
+    return wrap;
+  };
 
-  addToPlaylist(songs) {
-    const body = el('div');
-    const lists = Playlists.list.filter(p => p.type !== 'smart');
-    body.innerHTML = `<div class="menu"><button class="mi nw">${ic('plus')}<span class="mi-x">قائمة جديدة</span></button></div>` +
-      (lists.length ? `<div class="menu">${lists.map(p => `<button class="mi pl" data-id="${p.id}">${ic('list')}<span class="mi-x ell" dir="auto">${esc(p.name)}</span><span class="badge">${p.items.length}</span></button>`).join('')}</div>` : '');
-    const h = Sheet.open({ title: 'ضيف لقائمة', body });
-    const done = (p) => { const n = Playlists.add(p, songs.map(s => s.id)); Toast.show(n ? `اتضافت لـ «${p.name}»` : MSG.exists, { icon: 'list' }); };
-    $('.nw', body).onclick = async () => { h.close(); const name = await Sheet.prompt({ title: 'قائمة جديدة', placeholder: 'اسم القائمة', ok: 'إنشاء' }); if (name) done(Playlists.create(name)); };
-    $$('.pl', body).forEach(b => b.onclick = () => { h.close(); done(Playlists.get(b.dataset.id)); });
-  },
+  /** Drag to reorder (handle or long-press). For small/medium lists. */
+  M.sortable = function (box, o) {
+    let drag = null;
+    box.addEventListener('pointerdown', e => {
+      const item = e.target.closest(o.item); if (!item || !box.contains(item)) return;
+      const viaHandle = o.handle && e.target.closest(o.handle);
+      if (o.handle && !viaHandle && !o.longPress) return;
+      const start = () => {
+        const items = M.$$(o.item, box).filter(x => x.parentNode === item.parentNode);
+        const from = items.indexOf(item); if (from < 0 || (o.canMove && !o.canMove(from))) return;
+        const r = item.getBoundingClientRect();
+        drag = { item, items, from, to: from, y0: e.clientY, x0: e.clientX, hgt: r.height + (o.gap || 0), wid: r.width + (o.gap || 0), grid: !!o.grid, cols: o.cols || 1 };
+        item.classList.add('lift'); M.haptic(1);
+        try { item.setPointerCapture(e.pointerId); } catch (_) {}
+        o.onStart && o.onStart();
+      };
+      if (viaHandle) { e.preventDefault(); start(); }
+      else { const t = setTimeout(start, 450); const cancel = ev => { if (ev.type !== 'pointermove' || Math.abs(ev.clientY - e.clientY) + Math.abs(ev.clientX - e.clientX) > 8) { clearTimeout(t); cleanup(); } }; const cleanup = () => ['pointermove', 'pointerup', 'pointercancel'].forEach(x => box.removeEventListener(x, cancel)); ['pointermove', 'pointerup', 'pointercancel'].forEach(x => box.addEventListener(x, cancel)); }
+    });
+    box.addEventListener('pointermove', e => {
+      if (!drag) return; e.preventDefault();
+      const dy = e.clientY - drag.y0, dxx = e.clientX - drag.x0;
+      drag.item.style.transform = 'translate(' + (drag.grid ? dxx : 0) + 'px,' + dy + 'px) scale(1.03)';
+      let to;
+      if (drag.grid) { const rtl = M.rtl() ? -1 : 1; to = drag.from + Math.round(dy / drag.hgt) * drag.cols + Math.round(dxx * rtl / drag.wid); }
+      else to = drag.from + Math.round(dy / drag.hgt);
+      to = M.clamp(to, o.min ? o.min() : 0, drag.items.length - 1);
+      if (to !== drag.to) { drag.to = to; M.haptic(); }
+      drag.items.forEach((it, i) => {
+        if (it === drag.item) return;
+        let shift = 0;
+        if (drag.from < to && i > drag.from && i <= to) shift = -1; else if (drag.from > to && i >= to && i < drag.from) shift = 1;
+        if (drag.grid) { it.style.transition = 'transform .2s'; it.style.transform = shift ? 'translateX(' + (-shift * (M.rtl() ? -1 : 1) * drag.wid) + 'px)' : ''; }
+        else { it.style.transition = 'transform .2s'; it.style.transform = shift ? 'translateY(' + shift * drag.hgt + 'px)' : ''; }
+      });
+      const sc = o.scroller && o.scroller();
+      if (sc) { const r = sc.getBoundingClientRect(); if (e.clientY < r.top + 60) sc.scrollTop -= 8; else if (e.clientY > r.bottom - 120) sc.scrollTop += 8; }
+    });
+    const fin = () => {
+      if (!drag) return;
+      const d = drag; drag = null;
+      d.items.forEach(it => { it.style.transform = ''; it.style.transition = ''; });
+      d.item.classList.remove('lift');
+      if (d.to !== d.from) o.onMove(d.from, d.to);
+      d.item.addEventListener('click', ev => ev.stopImmediatePropagation(), { capture: true, once: true });
+    };
+    box.addEventListener('pointerup', fin); box.addEventListener('pointercancel', fin);
+  };
 
-  album(a) {
-    Sheet.menu({ art: a.art, name: a.title, title: a.title, sub: a.artist }, [
-      { icon: 'play', label: 'شغّل', fn: () => Player.playList(a.songs, 0, { ctx: { k: 'album', id: a.key } }) },
-      { icon: 'shuffle', label: 'شغّل عشوائي', fn: () => Player.playList(a.songs, 0, { shuffle: true, ctx: { k: 'album', id: a.key } }) },
-      { icon: 'next1', label: 'شغّله بعد دي', fn: () => Player.playNext(a.songs) },
-      { icon: 'queue', label: 'ضيفه لقائمة الانتظار', fn: () => Player.addToQueue(a.songs) },
-      { icon: 'list', label: 'ضيفه لقائمة تشغيل', fn: () => Menus.addToPlaylist(a.songs) },
-      null,
-      { icon: Pins.has('album', a.key) ? 'pin-f' : 'pin', label: Pins.has('album', a.key) ? 'شيل التثبيت' : 'ثبّته في المكتبة', fn: () => { if (Pins.toggle('album', a.key)) Toast.show('اتثبّت في أعلى المكتبة', { icon: 'pin-f' }); } },
-      { icon: 'person', label: 'روح للفنان', fn: () => App.go('artist', { key: a.songs[0].artKey }) }
-    ]);
-  },
+  /** Virtual list: renders only visible rows (smooth with 15k+ songs). */
+  M.vlist = function (scroller, items, render, opts) {
+    opts = opts || {};
+    const rowH = Math.round(60 * (1 + (M.prefs.fs - 1) * 0.85));
+    const box = h('div.list', { style: { height: items.length * rowH + 'px', '--rowh': rowH + 'px' } });
+    let shown = new Map(), raf = 0;
+    function paint() {
+      raf = 0;
+      if (!box.isConnected) return;
+      const top = box.offsetTop;
+      const st = scroller.scrollTop - top, vh = scroller.clientHeight;
+      const a = Math.max(0, Math.floor(st / rowH) - 8), b = Math.min(items.length, Math.ceil((st + vh) / rowH) + 8);
+      for (const [i, el] of shown) if (i < a || i >= b) { el.remove(); shown.delete(i); }
+      for (let i = a; i < b; i++) if (!shown.has(i)) {
+        const el = render(items[i], i);
+        el.style.position = 'absolute'; el.style.left = '0'; el.style.right = '0'; el.style.top = (i * rowH) + 'px'; el.style.height = rowH + 'px';
+        box.append(el); shown.set(i, el);
+      }
+    }
+    const sched = () => { if (!raf) raf = requestAnimationFrame(paint); };
+    scroller.addEventListener('scroll', sched, { passive: true });
+    window.addEventListener('resize', sched);
+    requestAnimationFrame(paint);
+    box.repaint = () => { for (const [, el] of shown) el.remove(); shown.clear(); paint(); };
+    box.rowH = rowH;
+    box.scrollToIndex = i => { scroller.scrollTop = box.offsetTop + i * rowH - 120; };
+    return box;
+  };
 
-  artist(a) {
-    Sheet.menu({ art: a.art, name: a.name, title: a.name, sub: nSongs(a.songs.length), round: true }, [
-      { icon: 'shuffle', label: 'شغّل أغانيه عشوائي', fn: () => Player.playList(a.songs, 0, { shuffle: true, ctx: { k: 'artist', id: a.key } }) },
-      { icon: 'queue', label: 'ضيف أغانيه لقائمة الانتظار', fn: () => Player.addToQueue(a.songs) },
-      { icon: Pins.has('artist', a.key) ? 'pin-f' : 'pin', label: Pins.has('artist', a.key) ? 'شيل التثبيت' : 'ثبّته في المكتبة', fn: () => { if (Pins.toggle('artist', a.key)) Toast.show('اتثبّت في أعلى المكتبة', { icon: 'pin-f' }); } }
-    ]);
-  }
-};
+  /** Alphabet fast-scroll strip (Arabic + Latin) with magnified bubble + haptic ticks. */
+  M.alphaIndex = function (page, items, keyOf, vl) {
+    const letters = [];
+    const firstIdx = {};
+    items.forEach((t, i) => { const k = M.initial(keyOf(t)); if (!(k in firstIdx)) { firstIdx[k] = i; letters.push(k); } });
+    if (letters.length < 6) return;
+    const strip = h('div.alpha', null, letters.map(l => h('span', null, l)));
+    const bub = h('div.alphabub.glass');
+    page.el.append(strip, bub);
+    let hideT, last = '';
+    page.scroller.addEventListener('scroll', () => { strip.classList.add('show'); clearTimeout(hideT); hideT = setTimeout(() => strip.classList.remove('show'), 1400); }, { passive: true });
+    const pick = e => {
+      const r = strip.getBoundingClientRect();
+      const i = M.clamp(Math.floor((e.clientY - r.top) / r.height * letters.length), 0, letters.length - 1);
+      const l = letters[i];
+      if (l !== last) { last = l; M.haptic(); bub.textContent = l; vl.scrollToIndex(firstIdx[l]); }
+    };
+    strip.addEventListener('pointerdown', e => { strip.setPointerCapture(e.pointerId); bub.classList.add('show'); clearTimeout(hideT); pick(e); });
+    strip.addEventListener('pointermove', e => { if (e.buttons || e.pressure) pick(e); });
+    const up = () => { bub.classList.remove('show'); last = ''; hideT = setTimeout(() => strip.classList.remove('show'), 1200); };
+    strip.addEventListener('pointerup', up); strip.addEventListener('pointercancel', up);
+  };
+
+  M.secHead = (title, onMore, extra) => h('div.sech', null, h('h2', { on: onMore ? { click: onMore } : null, role: onMore ? 'button' : null }, title, onMore ? icon('chev') : null), extra || null);
+  M.navRow = (ic, label, count, fn) => h('button.navrow', { on: { click: fn } }, icon(ic), h('span.lab', null, h('span', null, label), count != null ? h('span.cnt.num', null, String(count)) : null, icon('chev', 'chev')));
+  M.tile = function (o) {
+    const el = h('button.tile', { on: { click: o.onClick } }, o.cover, h('b.ell.bidi', null, o.title), o.sub ? h('small.ell.bidi', null, o.sub) : null);
+    if (o.onLong) { let t; el.addEventListener('pointerdown', () => { t = setTimeout(() => { t = null; M.haptic(1); o.onLong(); el.addEventListener('click', e => e.stopImmediatePropagation(), { capture: true, once: true }); }, 520); }); ['pointerup', 'pointercancel', 'pointerleave'].forEach(e => el.addEventListener(e, () => clearTimeout(t))); }
+    return el;
+  };
+
+  /* ======================= shared sheets ======================= */
+  M.songMenu = function (t, opts) {
+    opts = opts || {};
+    const pinned = D.pins.some(p => p.type === 'song' && p.key === t.id);
+    const al = M.albumOf(t);
+    M.sheet({
+      preview: h('div.preview', null, M.trackCover(t, 52), h('div', { style: { flex: 1, minWidth: 0 } }, h('b.ell.bidi', { style: { display: 'block' } }, M.tTitle(t)), h('small.t2.ell.bidi', { style: { display: 'block' } }, M.tArtist(t) + (t.dur ? ' • ' : ''), t.dur ? h('span.num', null, M.fmt(t.dur)) : null))),
+      options: [
+        { icon: t.fav ? 'starf' : 'star', label: t.fav ? 'شيلها من المفضلة' : 'إضافة للمفضلة', fn: () => M.setFav(t.id, !t.fav) },
+        { icon: 'queue', label: 'شغّلها بعد الأغنية دي', fn: () => { P.addNext([t.id]); M.toast('هتشتغل بعد الأغنية دي'); } },
+        { icon: 'lines', label: 'حطّها في آخر القائمة الجاية', fn: () => { P.addEnd([t.id]); M.toast('اتحطت في آخر القائمة'); } },
+        { icon: 'playlist', label: 'ضيفها لقائمة تشغيل', fn: () => M.addToPlaylistSheet([t.id]) },
+        al && opts.from !== 'album' ? { icon: 'album', label: 'افتح الألبوم', fn: () => M.push(M.albumPage(al.key)) } : null,
+        opts.from !== 'artist' ? { icon: 'person', label: 'افتح صفحة الفنان', fn: () => M.push(M.artistPage(M.tArtist(t).split(/\s*(?:,|،|&| feat\.? | ft\.? )\s*/i)[0])) } : null,
+        { icon: 'pin', label: pinned ? 'شيلها من المثبّتة' : 'ثبّتها في المكتبة', fn: () => M.togglePin('song', t.id) },
+        { icon: 'edit', label: 'تعديل الاسم والصورة', fn: () => M.editTrackSheet(t) },
+        { icon: 'lyrics', label: D.lyrics[t.id] ? 'تعديل الكلمات' : 'ضيف كلمات', fn: () => M.lyricsEditor(t) },
+        M.isNative ? { icon: 'bell', label: 'استخدمها كنغمة رنين أو منبه', fn: () => M.ringtoneSheet(t) } : null,
+        opts.onRemove ? { icon: 'close', label: opts.removeLabel || 'شيلها من القائمة دي', fn: opts.onRemove } : null,
+        { icon: 'trash', label: 'شيلها من المكتبة', danger: true, fn: () => M.removeTrack(t) }
+      ]
+    });
+  };
+  M.removeTrack = function (t) {
+    M.dialog('تشيل الأغنية دي؟', '«إخفاء من التطبيق» بيشيلها من المكتبة بس والملف بيفضل على جهازك. «حذف نهائي» بيمسح الملف نفسه.', [
+      ['إخفاء من التطبيق بس', () => { t.hidden = true; M.save('tracks'); M.rebuild(); M.toast('اتشالت من المكتبة', [['تراجع', () => { t.hidden = false; M.save('tracks'); M.rebuild(); }]], 4000); }],
+      M.isNative ? ['حذف نهائي من الجهاز', () => M.native.deleteFile(t.id, t.uri), true] : null
+    ].filter(Boolean));
+  };
+  M.on('native:deleted', e => {
+    if (e.ok) { delete D.tracks[e.id]; M.save('tracks'); M.rebuild(); M.toast('اتمسحت الأغنية'); }
+    else M.toast('معرفناش نمسحها دلوقتي');
+  });
+  M.addToPlaylistSheet = function (ids) {
+    const body = h('div');
+    body.append(h('button.opt', { on: { click: () => { M.closeSheet(); setTimeout(() => M.newPlaylistSheet(ids), 150); } } }, icon('plus'), h('span.acc', null, 'قائمة جديدة')));
+    D.playlists.filter(p => !p.folder).forEach(p => body.append(h('button.opt', { on: { click: () => { M.closeSheet(); M.addToPlaylist(p.id, ids); } } }, M.plCover(p, 36), h('span.ell', null, p.name))));
+    M.sheet({ title: 'ضيف لقائمة تشغيل', body });
+  };
+  M.newPlaylistSheet = function (ids, asFolder) {
+    let art = '';
+    const name = h('input', { placeholder: asFolder ? 'اسم المجلد' : 'اسم القائمة', maxlength: 60 });
+    const desc = h('input', { placeholder: 'وصف قصير (اختياري)', maxlength: 140 });
+    const img = h('button.minibtn.ghost', { on: { click: () => M.pickImage(u => { art = u; img.textContent = 'تم اختيار صورة ✓'; }) } }, 'صورة غلاف');
+    const body = h('div', null,
+      h('div.field', null, h('div.in', null, name)),
+      asFolder ? null : h('div.field', null, h('div.in', null, desc)),
+      asFolder ? null : h('div.field', null, h('div.in', null, icon('image'), h('span', { style: { flex: 1, color: 'var(--t2)' } }, 'من صور جهازك'), img)),
+      h('div.btnrow', null, h('button.bigbtn.pri', { on: { click: () => {
+        const p = M.newPlaylist(name.value || (asFolder ? 'مجلد قوائم' : 'قائمة جديدة'), desc.value, art, asFolder);
+        M.closeSheet();
+        if (ids && ids.length) M.addToPlaylist(p.id, ids); else M.toast(asFolder ? 'اتعمل المجلد' : 'اتعملت القائمة');
+      } } }, 'حفظ')));
+    M.sheet({ title: asFolder ? 'مجلد قوائم جديد' : 'قائمة تشغيل جديدة', body });
+    setTimeout(() => name.focus(), 350);
+  };
+  M.editTrackSheet = function (t) {
+    const e = t.e || {};
+    const ti = h('input', { value: M.tTitle(t) }), ar = h('input', { value: M.tArtist(t) === 'فنان غير معروف' ? '' : M.tArtist(t) }), al = h('input', { value: M.tAlbum(t) });
+    let art = e.art || '';
+    const prev = M.trackCover(t, 72);
+    const pickBtn = h('button.cbtn.glass', { 'aria-label': 'اختار صورة', style: { position: 'absolute', bottom: '-6px', insetInlineEnd: '-6px' }, on: { click: () => M.pickImage(u => { art = u; M.clear(prev).append(M.cover({ src: u, key: t.id, w: 72 })); }) } }, icon('image'));
+    const body = h('div', null,
+      h('div', { style: { position: 'relative', width: '72px', margin: '0 auto 8px' } }, prev, pickBtn),
+      h('div.field', null, h('label', null, 'اسم الأغنية'), h('div.in', null, ti)),
+      h('div.field', null, h('label', null, 'اسم الفنان'), h('div.in', null, ar)),
+      h('div.field', null, h('label', null, 'اسم الألبوم'), h('div.in', null, al)),
+      h('div.btnrow', null, h('button.bigbtn.pri', { on: { click: () => {
+        t.e = { title: ti.value.trim(), artist: ar.value.trim(), album: al.value.trim(), art }; M.touch(t);
+        M.save('tracks'); M.rebuild(); M.closeSheet(); M.toast('اتحفظت التعديلات');
+        if (P.cur() === t.id) { M.E.updateQueue(P.items(), P.index); M.emit('track'); }
+      } } }, 'حفظ')));
+    M.sheet({ title: 'تعديل الاسم والصورة', body });
+  };
+  M.ringtoneSheet = function (t) {
+    M.sheet({ title: 'استخدمها كنغمة', options: [
+      { icon: 'phone', label: 'نغمة للموبايل', fn: () => M.native.setRingtone(t.uri, 'ring', M.tTitle(t)) },
+      { icon: 'bell', label: 'نغمة للمنبه', fn: () => M.native.setRingtone(t.uri, 'alarm', M.tTitle(t)) }] });
+  };
+  M.on('native:ringtone', e => M.toast(e.ok ? 'اتظبطت النغمة' : e.perm ? 'اسمح للتطبيق يغيّر النغمات وبعدين جرّب تاني' : 'معرفناش نظبط النغمة دلوقتي'));
+
+  /* pickers (native or browser) */
+  const pend = {};
+  M.pickImage = function (cb) {
+    if (M.isNative) { const tag = 'img' + M.uid(); pend[tag] = cb; M.native.pickImage(tag); return; }
+    const inp = h('input', { type: 'file', accept: 'image/*' });
+    inp.onchange = () => { const f = inp.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => shrink(r.result, cb); r.readAsDataURL(f); };
+    inp.click();
+  };
+  function shrink(dataUrl, cb) { const img = new Image(); img.onload = () => { const c = document.createElement('canvas'), s = Math.min(640, img.width, img.height); c.width = c.height = s; const m = Math.min(img.width, img.height); c.getContext('2d').drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, s, s); cb(c.toDataURL('image/jpeg', .85)); }; img.src = dataUrl; }
+  M.pickText = function (cb) {
+    if (M.isNative) { const tag = 'txt' + M.uid(); pend[tag] = cb; M.native.pickText(tag); return; }
+    const inp = h('input', { type: 'file' });
+    inp.onchange = () => { const f = inp.files[0]; if (!f) return; f.text().then(t => cb(t, f.name)); };
+    inp.click();
+  };
+  M.on('native:image', e => { const f = pend[e.tag]; delete pend[e.tag]; f && f(e.url); });
+  M.on('native:text', e => { const f = pend[e.tag]; delete pend[e.tag]; f && f(e.text, e.name); });
+  M.on('native:cancel', e => { delete pend[e.tag]; });
+
+  /* missing file → friendly choice */
+  M.missingTrack = function (id) {
+    const t = M.track(id); if (!t) return;
+    M.sheet({ title: 'الأغنية دي اتنقلت من مكانها على الجهاز', preview: h('div.preview', null, M.trackCover(t, 52), h('b.ell.bidi', null, M.tTitle(t))), options: [
+      M.isNative ? { icon: 'folder', label: 'اختار مكانها الجديد', fn: () => { M.relocate = t.id; M.native.pickFiles('relocate', false); } } : null,
+      { icon: 'trash', label: 'شيلها من القائمة', danger: true, fn: () => { delete D.tracks[id]; M.save('tracks'); M.rebuild(); } }] });
+  };
+
+  /* offline banner */
+  let banner;
+  M.online = () => { try { return M.isNative ? M.native.isOnline() : navigator.onLine; } catch (e) { return navigator.onLine; } };
+  M.offlineBanner = function (show) {
+    if (!show || M.prefs.localOnly) { banner && banner.remove(); banner = null; return; }
+    if (banner) return;
+    banner = h('div.banner.glass', { role: 'status' }, icon('wifioff'), h('span', { style: { flex: 1 } }, 'مفيش نت دلوقتي — تقدر تسمع أغانيك المحفوظة على الجهاز'),
+      h('button', { on: { click: () => { M.offlineBanner(false); M.showTab('radio'); M.radioMode && M.radioMode('local'); } } }, 'افتح محطات أغانيك'));
+    document.body.append(banner);
+    setTimeout(() => M.offlineBanner(false), 9000);
+  };
+  window.addEventListener('online', () => M.offlineBanner(false));
+})(window.M);

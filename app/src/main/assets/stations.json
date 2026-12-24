@@ -1,0 +1,16 @@
+[
+  {"id":"eg-quran-cairo","name":"إذاعة القرآن الكريم — القاهرة","country":"EG","language":"ar","genre":"Quran / Religious","codec":"MP3","bitrateKbps":128,"accentColor":"#1B4332","artwork":"assets/radio/quran-cairo.png",
+   "streamUrl":"https://stream.radiojar.com/8s5u5tpdtwzuv","fallbackUrls":["http://stream.radiojar.com/8s5u5tpdtwzuv"]},
+  {"id":"eg-nogoum-fm","name":"نجوم إف إم 100.6","country":"EG","language":"ar","genre":"Arabic Hits","codec":"MP3","bitrateKbps":128,"accentColor":"#E63946","artwork":"assets/radio/nogoum-fm.png",
+   "streamUrl":"https://audio.nrpstream.com/listen/nogoumfm/radio.mp3","fallbackUrls":["http://audio.nrpstream.com/listen/nogoumfm/radio.mp3"]},
+  {"id":"mc-doualiya","name":"مونت كارلو الدولية","country":"FR","language":"ar","genre":"News / Arabic","codec":"MP3","bitrateKbps":128,"accentColor":"#1D4ED8","artwork":"assets/radio/mc-doualiya.png",
+   "streamUrl":"https://montecarlodoualiya128k.ice.infomaniak.ch/mc-doualiya.mp3","fallbackUrls":["http://montecarlodoualiya128k.ice.infomaniak.ch/mc-doualiya.mp3"]},
+  {"id":"bbc-world-service","name":"BBC World Service","country":"GB","language":"en","genre":"News","codec":"MP3","bitrateKbps":56,"accentColor":"#B91C1C","artwork":"assets/radio/bbc-world.png",
+   "streamUrl":"https://stream.live.vc.bbcmedia.co.uk/bbc_world_service","fallbackUrls":["http://stream.live.vc.bbcmedia.co.uk/bbc_world_service"]},
+  {"id":"somafm-groove-salad","name":"Groove Salad","country":"US","language":"en","genre":"Ambient / Downtempo","codec":"AAC","bitrateKbps":128,"accentColor":"#2D6A4F","artwork":"assets/radio/groove-salad.png",
+   "streamUrl":"https://ice1.somafm.com/groovesalad-128-mp3","fallbackUrls":["https://ice2.somafm.com/groovesalad-128-mp3","https://ice4.somafm.com/groovesalad-128-mp3"]},
+  {"id":"somafm-gs-classic","name":"Groove Salad Classic","country":"US","language":"en","genre":"Classic Ambient","codec":"AAC","bitrateKbps":128,"accentColor":"#457B9D","artwork":"assets/radio/gs-classic.png",
+   "streamUrl":"https://ice1.somafm.com/gsclassic-128-mp3","fallbackUrls":["https://ice2.somafm.com/gsclassic-128-mp3"]},
+  {"id":"somafm-drone-zone","name":"Drone Zone","country":"US","language":"en","genre":"Ambient / Calm","codec":"MP3","bitrateKbps":128,"accentColor":"#4C1D95","artwork":"assets/radio/drone-zone.png",
+   "streamUrl":"https://ice1.somafm.com/dronezone-128-mp3","fallbackUrls":["https://ice2.somafm.com/dronezone-128-mp3"]}
+]
